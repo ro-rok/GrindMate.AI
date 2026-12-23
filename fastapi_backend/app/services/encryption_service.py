@@ -5,6 +5,7 @@ Provides encryption/decryption for sensitive data like BYOK API keys.
 Uses Fernet symmetric encryption (AES-128 in CBC mode).
 """
 
+import logging
 import os
 import base64
 from typing import Optional

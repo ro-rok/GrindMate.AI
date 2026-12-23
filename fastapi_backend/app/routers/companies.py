@@ -1,11 +1,14 @@
+import re
 from typing import List
 
 from bson import ObjectId
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
+from ..auth import CurrentUser
 from ..db import get_database
 from ..models.company import CompanyPublic
+from ..models.question import topics_to_text
 from ..services.refresh_csv import refresh_company_questions
 
 
@@ -34,7 +37,7 @@ async def find_company_by_identifier(db: AsyncIOMotorDatabase, identifier: str):
     
     # Try to find by name (case-insensitive)
     company = await db["companies"].find_one({
-        "name": {"$regex": f"^{identifier}$", "$options": "i"}
+        "name": {"$regex": f"^{re.escape(identifier)}$", "$options": "i"}
     })
     if company:
         return company
@@ -90,6 +93,7 @@ async def get_company(
 async def refresh_company(
     company_identifier: str,
     background_tasks: BackgroundTasks,
+    current_user: CurrentUser,
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
     company = await find_company_by_identifier(db, company_identifier)
@@ -115,7 +119,7 @@ async def company_topics(
     )
     topic_list: list[str] = []
     async for doc in cursor:
-        topics = doc.get("topics")
+        topics = topics_to_text(doc.get("topics"))
         if topics:
             topic_list.append(topics)
 

@@ -7,6 +7,7 @@ from datetime import date, datetime, timezone
 
 from ..db import get_database
 from ..auth import CurrentUser
+from ..models.user import UserPublic, public_user
 from ..services.streak_service import StreakService
 from ..services.analytics_service import AnalyticsService
 from ..services.encryption_service import get_encryption_service
@@ -138,29 +139,19 @@ async def get_user_streak(
 
 
 @router.post("/users/reset_progress", status_code=status.HTTP_204_NO_CONTENT)
+@router.post("/users/reset_progress.json", status_code=status.HTTP_204_NO_CONTENT)
 async def reset_progress(
     body: dict,
+    current_user: CurrentUser,
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
     """
     Mirrors UsersController#reset_progress:
-    - Requires a valid user_id in the payload
+    - Resets the logged-in user only
     - Optional company_id to scope which questions are reset
     """
-    user_id = body.get("user_id")
-    if not user_id:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Missing or invalid user_id",
-        )
-
-    try:
-        user_obj_id = ObjectId(user_id)
-    except Exception:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Missing or invalid user_id",
-        )
+    # The learner is always the logged-in user. A user_id sent by the caller is ignored.
+    user_obj_id = ObjectId(str(current_user.id))
 
     company_id = body.get("company_id")
 
@@ -403,7 +394,7 @@ async def get_byok_status(
     )
 
 
-@router.patch("/users/me")
+@router.patch("/users/me", response_model=UserPublic)
 async def update_user_settings(
     request: UserUpdateRequest,
     current_user: CurrentUser,
@@ -456,22 +447,17 @@ async def update_user_settings(
         {"$set": update_data}
     )
     
-    if result.modified_count == 0:
+    # matched, not modified: saving the value you already have is not an error
+    if result.matched_count == 0:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="User not found or no changes made"
+            detail="User not found"
         )
     
     # Fetch updated user
     updated_user = await db["users"].find_one({"_id": ObjectId(current_user.id)})
     
-    # Remove sensitive data
-    if updated_user:
-        updated_user.pop("encrypted_password", None)
-        updated_user.pop("byok_groq_key", None)
-        updated_user["id"] = str(updated_user.pop("_id"))
-    
-    return updated_user
+    return public_user(updated_user)
 
 
 @router.delete("/users/me", status_code=status.HTTP_204_NO_CONTENT)

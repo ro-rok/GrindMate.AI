@@ -1,3 +1,5 @@
+import logging
+import re
 from typing import List, Optional
 from contextlib import asynccontextmanager
 
@@ -6,6 +8,7 @@ from fastapi import Depends, FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
+from .auth import OptionalCurrentUser
 from .config import get_settings
 from .db import get_database
 from .models.company import CompanyPublic
@@ -34,12 +37,23 @@ async def lifespan(app: FastAPI):
 
 def create_app() -> FastAPI:
     settings = get_settings()
+    if settings.secret_key.startswith("change-me") and settings.backend_base_url.startswith("https://"):
+        # Anyone can read this default in the repository and use it to sign in as any user
+        logging.getLogger("uvicorn.error").critical("SECRET_KEY is still the public default. Set a long random value now.")
     app = FastAPI(
         title="LeetCode Tracker FastAPI Backend",
         lifespan=lifespan
     )
 
-    # CORS - parse frontend_origins from comma-separated string
+    # Rate Limit Middleware (before CSRF for early rejection)
+    app.add_middleware(RateLimitMiddleware)
+    
+    # CSRF Protection Middleware
+    app.add_middleware(CSRFMiddleware)
+    
+    # CORS goes last so it is the outermost layer: errors from the two middlewares above
+    # also get CORS headers (otherwise browsers hide them), and preflights don't use up the rate limit.
+    # frontend_origins is a comma-separated string.
     origins = settings.frontend_origins_list
     app.add_middleware(
         CORSMiddleware,
@@ -48,12 +62,6 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
-    
-    # Rate Limit Middleware (before CSRF for early rejection)
-    app.add_middleware(RateLimitMiddleware)
-    
-    # CSRF Protection Middleware
-    app.add_middleware(CSRFMiddleware)
     
     # Register error handlers for admin routes
     register_admin_error_handlers(app)
@@ -64,6 +72,8 @@ def create_app() -> FastAPI:
     app.include_router(users.router)
     app.include_router(companies.router)
     app.include_router(questions.router)
+    # Before /questions/{id}, which would otherwise answer it with "Question not found"
+    app.add_api_route("/questions/rate-budget", tutor.get_rate_budget, methods=["GET"], tags=["tutor"])
     app.include_router(questions_standalone.router)  # Standalone /questions/{id}/solve routes
     app.include_router(questions_smart_random.router)  # Smart random question selection
     app.include_router(chats.router)
@@ -118,10 +128,10 @@ def create_app() -> FastAPI:
     @app.get("/companies/{company_identifier}/questions.json", response_model=List[QuestionWithSolved])
     async def list_questions_json(
         company_identifier: str,
+        current_user: OptionalCurrentUser,
         timeframe: Optional[str] = Query(default=None),
         difficulty: Optional[str] = Query(default=None),
         topics: Optional[str] = Query(default=None),
-        user_id: Optional[str] = Query(default=None),
         db: AsyncIOMotorDatabase = Depends(get_database),
     ):
         """Alias for /companies/{company_identifier}/questions with .json extension for frontend compatibility"""
@@ -144,26 +154,16 @@ def create_app() -> FastAPI:
             
             # Try to find by name (case-insensitive)
             company = await db["companies"].find_one({
-                "name": {"$regex": f"^{identifier}$", "$options": "i"}
+                "name": {"$regex": f"^{re.escape(identifier)}$", "$options": "i"}
             })
             if company:
                 return company
             
             return None
         
-        # Helper function to get solved question IDs
-        async def get_solved_ids(user_id: Optional[str]) -> set:
-            import logging
-            logger = logging.getLogger("uvicorn")
-            
-            if not user_id or user_id.strip() == '':
-                logger.warning(f"get_solved_ids called with empty user_id: '{user_id}'")
-                return set()
-            try:
-                user_obj_id = ObjectId(user_id)
-            except Exception as e:
-                logger.error(f"Invalid user_id format: '{user_id}', error: {e}")
-                return set()
+        # Helper function to get the logged-in learner's solved question IDs
+        async def get_solved_ids(user_id) -> set:
+            user_obj_id = ObjectId(str(user_id))
             
             # Strictly check for solved=True (not just truthy)
             cursor = db["user_questions"].find(
@@ -180,7 +180,7 @@ def create_app() -> FastAPI:
                 topic = topic.strip()
                 if not topic:
                     continue
-                filters.append({"topics": {"$regex": topic, "$options": "i"}})
+                filters.append({"topics": {"$regex": re.escape(topic), "$options": "i"}})
             return filters
         
         # Find company
@@ -201,7 +201,7 @@ def create_app() -> FastAPI:
             if topic_filters:
                 query["$or"] = topic_filters
 
-        solved_ids = await get_solved_ids(user_id)
+        solved_ids = await get_solved_ids(current_user.id) if current_user else set()
 
         cursor = db["questions"].find(
             query,

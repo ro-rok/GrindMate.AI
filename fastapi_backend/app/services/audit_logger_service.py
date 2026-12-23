@@ -37,7 +37,7 @@ class AuditLoggerService:
         request: Optional[Request] = None
     ) -> ObjectId:
         """
-        Log admin action to audit_logs collection.
+        Log admin action to admin_audit_logs collection.
         
         Args:
             actor_user_id: User ID performing the action
@@ -66,7 +66,7 @@ class AuditLoggerService:
         
         # Create audit log document
         audit_log_doc = {
-            'actor_user_id': actor_user_id,
+            'actor_user_id': str(actor_user_id),
             'actor_email': actor_email,
             'action': action,
             'timestamp': datetime.utcnow(),
@@ -75,7 +75,7 @@ class AuditLoggerService:
             'user_agent': user_agent
         }
         
-        # Insert into audit_logs collection
+        # Insert into admin_audit_logs collection
         result = await self.db.admin_audit_logs.insert_one(audit_log_doc)
         
         return result.inserted_id

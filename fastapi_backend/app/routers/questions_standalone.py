@@ -1,3 +1,4 @@
+import re
 from datetime import datetime
 from typing import Optional
 
@@ -7,7 +8,9 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 from pydantic import BaseModel
 import logging
 
+from ..auth import CurrentUser, OptionalCurrentUser
 from ..db import get_database
+from ..models.question import topics_to_text
 from ..services.streak_service import StreakService
 from ..services.chat import scrape_question_text
 
@@ -44,7 +47,7 @@ async def find_question_by_identifier(db: AsyncIOMotorDatabase, identifier: str)
     
     # Try to find by slugified title
     question = await db["questions"].find_one({
-        "title": {"$regex": f"^{identifier.replace('-', ' ')}$", "$options": "i"}
+        "title": {"$regex": f"^{re.escape(identifier.replace('-', ' '))}$", "$options": "i"}
     })
     if question:
         return question
@@ -70,13 +73,10 @@ class QuestionResponse(BaseModel):
 @router.get("/{question_identifier}", response_model=QuestionResponse)
 async def get_question(
     question_identifier: str,
-    request: Request,
+    current_user: OptionalCurrentUser,
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
     """Get a single question by ID, titleSlug, or title"""
-    # Get user_id from query params (optional)
-    user_id = request.query_params.get("user_id")
-    
     # Find question by identifier
     question = await find_question_by_identifier(db, question_identifier)
     
@@ -86,12 +86,12 @@ async def get_question(
             detail="Question not found"
         )
     
-    # Check if solved (if user_id provided)
+    # Check if solved (when logged in)
     solved = False
     question_obj_id = question["_id"]
-    if user_id:
+    if current_user:
         try:
-            user_obj_id = ObjectId(user_id)
+            user_obj_id = ObjectId(str(current_user.id))
             user_question = await db["user_questions"].find_one({
                 "user_id": user_obj_id,
                 "question_id": question_obj_id
@@ -128,7 +128,7 @@ async def get_question(
         difficulty=question.get("difficulty", ""),
         link=question.get("link", ""),
         frequency=question.get("frequency"),
-        topics=question.get("topics"),
+        topics=topics_to_text(question.get("topics")),
         content=question.get("content"),
         hints=question.get("hints", []),
         solved=solved,
@@ -156,27 +156,20 @@ class SolveResponse(BaseModel):
 async def solve_question(
     question_identifier: str,
     request: Request,
+    current_user: CurrentUser,
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
     """Standalone solve endpoint at /questions/{identifier}/solve (not nested under companies)"""
-    # Get user_id from query params (frontend sends it as query param)
-    user_id = request.query_params.get("user_id")
+    # The learner is always the logged-in user. A user_id sent by the caller is ignored.
+    user_id = str(current_user.id)
     
     # Parse request body for time_spent_seconds
     time_spent_seconds = 0
     try:
         body = await request.json()
-        if not user_id:
-            user_id = body.get("user_id")
-        time_spent_seconds = body.get("time_spent_seconds", 0)
+        time_spent_seconds = max(0, int(body.get("time_spent_seconds") or 0))
     except Exception:
         pass
-    
-    if not user_id:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or missing user_id",
-        )
     
     # Find question by identifier
     question_doc = await find_question_by_identifier(db, question_identifier)
@@ -283,25 +276,12 @@ async def solve_question(
 async def unsolve_question(
     question_identifier: str,
     request: Request,
+    current_user: CurrentUser,
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
     """Standalone unsolve endpoint at /questions/{identifier}/solve (not nested under companies)"""
-    # Get user_id from query params (frontend sends it as query param)
-    user_id = request.query_params.get("user_id")
-    
-    # If not in query params, try body
-    if not user_id:
-        try:
-            body = await request.json()
-            user_id = body.get("user_id")
-        except Exception:
-            pass
-    
-    if not user_id:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or missing user_id",
-        )
+    # The learner is always the logged-in user. A user_id sent by the caller is ignored.
+    user_id = str(current_user.id)
     
     # Find question by identifier
     question_doc = await find_question_by_identifier(db, question_identifier)

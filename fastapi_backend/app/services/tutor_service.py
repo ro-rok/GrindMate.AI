@@ -15,6 +15,7 @@ import httpx
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from bson import ObjectId
 
+from ..models.question import topics_to_text
 from ..config import get_settings
 from ..db import get_database
 from ..models.chat_message import ChatMessage
@@ -280,7 +281,7 @@ class TutorService:
             if isinstance(question["topics"], str):
                 tags = [t.strip() for t in question["topics"].split(",") if t.strip()]
             elif isinstance(question["topics"], list):
-                tags = question["topics"]
+                tags = [t.strip() for t in topics_to_text(question["topics"]).split(",") if t.strip()]
         
         # Add patterns as tags
         if question.get("patterns"):
@@ -693,7 +694,7 @@ class TutorService:
             hint_level=hint_level,
             problem_title=question.get("title", ""),
             difficulty=question.get("difficulty", ""),
-            topics=question.get("topics", "")
+            topics=topics_to_text(question.get("topics")) or ""
         )
     
     def _build_hint_user_prompt(
@@ -709,7 +710,7 @@ class TutorService:
 
 Problem: {question.get('title', '')}
 Difficulty: {question.get('difficulty', '')}
-Topics: {question.get('topics', '')}
+Topics: {topics_to_text(question.get('topics')) or ''}
 
 Guidance for this level:
 {level_info['guidance']}

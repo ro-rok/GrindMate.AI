@@ -5,6 +5,7 @@ Provides IP-based and account-based rate limiting for abuse prevention.
 Adds rate budget information to response headers.
 """
 
+import logging
 from datetime import datetime, timedelta
 from typing import Dict, Optional
 import time
@@ -40,9 +41,10 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
     ACCOUNT_MAX_REQUESTS = 1000
     
     # Paths that require stricter rate limiting
-    AUTH_PATHS = ["/auth/login", "/auth/register"]
+    # (password and security-answer guesses, counted apart from normal traffic)
+    AUTH_PATHS = ["/users/sign_in", "/auth/forget-password"]
     AUTH_WINDOW_SECONDS = 60  # 1 minute
-    AUTH_MAX_REQUESTS = 5
+    AUTH_MAX_REQUESTS = 10
     
     AI_PATHS = ["/questions/", "/hints/", "/chat"]
     
@@ -128,6 +130,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if any(auth_path in path for auth_path in self.AUTH_PATHS):
             window = self.AUTH_WINDOW_SECONDS
             max_requests = self.AUTH_MAX_REQUESTS
+            ip = f"auth:{ip}"
         else:
             window = self.IP_WINDOW_SECONDS
             max_requests = self.IP_MAX_REQUESTS

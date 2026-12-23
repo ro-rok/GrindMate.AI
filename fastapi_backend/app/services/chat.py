@@ -58,18 +58,21 @@ async def generate_chat_reply(
     message: Optional[str],
     question_text: Optional[str],
     db: Optional[AsyncIOMotorDatabase] = None,
+    api_key: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Port of ChatsController#create using Groq's chat completions API.
     """
     settings = get_settings()
-    if not settings.groq_api_key:
+    api_key = api_key or settings.groq_api_key
+    if not api_key:
         raise RuntimeError("GROQ_API_KEY is not set in environment variables")
 
     if db is None:
         db = get_database()
 
-    q_doc = await db["questions"].find_one({"_id": ObjectId(question_id)})
+    # An id that isn't an ObjectId is simply not found (InvalidId is not a ValueError)
+    q_doc = await db["questions"].find_one({"_id": ObjectId(question_id)}) if ObjectId.is_valid(question_id) else None
     if not q_doc:
         raise ValueError("Question not found")
 
@@ -102,7 +105,7 @@ Please:
 """
 
     headers = {
-        "Authorization": f"Bearer {settings.groq_api_key}",
+        "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
     body = {
@@ -140,7 +143,11 @@ Please:
         "tokens_left": resp.headers.get("x-ratelimit-remaining-tokens"),
     }
 
-    return {"reply": reply_text, "usage": usage_headers}
+    return {
+        "reply": reply_text,
+        "usage": usage_headers,
+        "tokens_used": (data.get("usage") or {}).get("total_tokens", 0),
+    }
 
 
 

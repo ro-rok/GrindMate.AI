@@ -39,6 +39,20 @@ class UserPublic(MongoModel):
     security_question_id: Optional[int] = None
 
 
+class UserSession(UserPublic):
+    """Answer to sign in and sign up: the user plus the token for X-CSRF-Token"""
+    csrf_token: str
+
+
+def public_user(doc: Dict[str, Any]) -> UserPublic:
+    """The parts of a user document that may leave the server. Everything else is dropped."""
+    fields = {k: v for k, v in doc.items() if k in UserPublic.model_fields and v is not None}
+    if not isinstance(fields.get("preferences", {}), dict):
+        fields.pop("preferences")
+    fields["id"] = doc.get("_id", doc.get("id"))
+    return UserPublic(**fields)
+
+
 class UserInDB(MongoModel):
     email: EmailStr
     encrypted_password: str

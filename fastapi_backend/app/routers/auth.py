@@ -1,8 +1,11 @@
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 import logging
+from zoneinfo import available_timezones
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from motor.motor_asyncio import AsyncIOMotorDatabase
+from pydantic.networks import validate_email
+from pydantic_core import PydanticCustomError
 
 from ..auth import (
     CurrentUser,
@@ -12,7 +15,7 @@ from ..auth import (
     verify_password,
 )
 from ..config import get_settings
-from ..models.user import UserInCreate, UserInLogin, UserPublic, UserInDB, UserPreferences
+from ..models.user import UserInCreate, UserInLogin, UserPublic, UserSession, UserInDB, UserPreferences, public_user
 from ..services.auth_service import (
     create_access_token,
     create_refresh_token,
@@ -96,8 +99,8 @@ def set_auth_cookies(
     )
 
 
-@router.post("/users", response_model=UserPublic, status_code=status.HTTP_201_CREATED)
-@router.post("/users.json", response_model=UserPublic, status_code=status.HTTP_201_CREATED)
+@router.post("/users", response_model=UserSession, status_code=status.HTTP_201_CREATED)
+@router.post("/users.json", response_model=UserSession, status_code=status.HTTP_201_CREATED)
 async def register_user(
     request: Request,
     response: Response,
@@ -125,6 +128,20 @@ async def register_user(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Email and password are required",
+        )
+    
+    # Check before saving: a bad address used to be stored first and then fail with a 500
+    try:
+        validate_email(email)
+    except PydanticCustomError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Enter a valid email address",
+        )
+    if not isinstance(password, str) or len(password) < 6:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Password must be at least 6 characters",
         )
     
     existing = await db["users"].find_one({"email": email})
@@ -157,6 +174,11 @@ async def register_user(
         "encrypted_password": hash_password(password),
     }
     
+    # Streaks count days in the learner's own timezone
+    tz = (body.get("user") or body).get("timezone")
+    if isinstance(tz, str) and tz in available_timezones():
+        doc["timezone"] = tz
+    
     if security_question_id is not None:
         doc["security_question_id"] = security_question_id
         doc["security_answer_hash"] = security_answer_hash
@@ -179,12 +201,12 @@ async def register_user(
     set_auth_cookies(response, access_token, refresh_token_str, csrf_token, request=request)
     
     # Return user data with CSRF token in body
-    user_public = UserPublic(**doc, id=doc["_id"])
+    user_public = public_user(doc)
     return {**user_public.model_dump(), "csrf_token": csrf_token}
 
 
-@router.post("/users/sign_in", response_model=UserPublic)
-@router.post("/users/sign_in.json", response_model=UserPublic)
+@router.post("/users/sign_in", response_model=UserSession)
+@router.post("/users/sign_in.json", response_model=UserSession)
 async def login_user(
     request: Request,
     response: Response,
@@ -234,7 +256,7 @@ async def login_user(
     set_auth_cookies(response, access_token, refresh_token_str, csrf_token, request=request)
     
     # Return user data with CSRF token in body
-    user_public = UserPublic(id=user.id, email=user.email, legacy_id=user.legacy_id)
+    user_public = public_user(user.model_dump())
     return {**user_public.model_dump(), "csrf_token": csrf_token}
 
 
@@ -282,8 +304,9 @@ async def refresh_token(
     # Generate new access token
     new_access_token = create_access_token(user_id)
     
-    # Generate new CSRF token
-    new_csrf_token = create_refresh_token()
+    # Keep the CSRF token for the life of the session. Replacing it on every refresh
+    # broke other open tabs, which still held the old one.
+    new_csrf_token = request.cookies.get(settings.csrf_token_cookie_name) or create_refresh_token()
     
     # Get user data to return
     from bson import ObjectId
@@ -390,7 +413,8 @@ async def logout_user(
         path="/"
     )
     
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+    # Return nothing: a new Response here would drop the cookie deletions above
+    return None
 
 
 @router.get("/users/current", response_model=UserPublic)
@@ -563,8 +587,11 @@ async def forget_password_verify(
         {"$set": {"encrypted_password": hash_password(new_password)}}
     )
     
-    # Optionally invalidate all refresh tokens for security
-    # This would require querying refresh_tokens collection
+    # Log out everywhere: whoever had the old password must not stay signed in
+    await db["refresh_tokens"].update_many(
+        {"user_id": ObjectId(user.id)},
+        {"$set": {"revoked": True, "revoked_at": datetime.now(timezone.utc)}}
+    )
     
     return {
         "message": "Password reset successfully. Please log in with your new password.",

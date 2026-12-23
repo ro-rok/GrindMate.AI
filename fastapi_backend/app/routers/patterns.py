@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException
 from typing import List, Dict
 from pydantic import BaseModel
 
+from app.middleware.admin_middleware import AdminUser
 from app.services.pattern_service import get_pattern_service
 
 router = APIRouter(prefix="/patterns", tags=["patterns"])
@@ -81,7 +82,7 @@ async def get_config_info():
 
 
 @router.post("/reload")
-async def reload_config():
+async def reload_config(admin_user: AdminUser):
     """
     Manually trigger a config reload (useful in development).
     

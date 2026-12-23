@@ -16,8 +16,10 @@ Requirements: 14.1-14.9
 from datetime import datetime, date
 from typing import Optional, List, Dict, Any
 import logging
+import re
 from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.encoders import jsonable_encoder
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pydantic import BaseModel, Field
 
@@ -26,7 +28,7 @@ from ..middleware.admin_middleware import AdminUser
 from ..services.importer_service import ImporterService
 from ..services.audit_logger_service import AuditLoggerService
 from ..services.refresh_csv import refresh_company_questions
-from ..models.question import QuestionPublic
+from ..models.question import QuestionPublic, topics_to_text
 from ..models.audit_log import AuditLog
 from .admin_errors import ParsingError, ValidationError, DatabaseError
 from pymongo.errors import PyMongoError
@@ -981,8 +983,8 @@ async def update_question(
             changes["difficulty"] = body.difficulty.upper()
         
         if body.topics is not None:
-            update_doc["topics"] = body.topics
-            changes["topics"] = body.topics
+            update_doc["topics"] = topics_to_text(body.topics)
+            changes["topics"] = update_doc["topics"]
         
         if body.frequency is not None:
             update_doc["frequency"] = body.frequency
@@ -1225,7 +1227,8 @@ async def list_audit_logs(
             # Search by user_id or email
             query["$or"] = [
                 {"actor_user_id": actor},
-                {"actor_email": {"$regex": actor, "$options": "i"}}
+                *([{"actor_user_id": ObjectId(actor)}] if ObjectId.is_valid(actor) else []),
+                {"actor_email": {"$regex": re.escape(actor), "$options": "i"}}
             ]
         
         if start_date:
@@ -1252,21 +1255,20 @@ async def list_audit_logs(
                 )
         
         # Get total count
-        total = await db["audit_logs"].count_documents(query)
+        total = await db["admin_audit_logs"].count_documents(query)
         
         # Calculate pagination
         skip = (page - 1) * limit
         pages = (total + limit - 1) // limit
         
         # Fetch logs
-        cursor = db["audit_logs"].find(query).sort("timestamp", -1).skip(skip).limit(limit)
+        cursor = db["admin_audit_logs"].find(query).sort("timestamp", -1).skip(skip).limit(limit)
         logs = []
         
         async for doc in cursor:
             # Convert ObjectIds to strings
-            doc["id"] = str(doc["_id"])
-            doc.pop("_id", None)
-            logs.append(doc)
+            doc["id"] = str(doc.pop("_id"))
+            logs.append(jsonable_encoder(doc, custom_encoder={ObjectId: str}))
         
         return AuditLogsListResponse(
             logs=logs,
@@ -1408,19 +1410,18 @@ async def migrate_slugs(
         
         # Log the migration
         audit_logger = AuditLoggerService(db)
-        await audit_logger.log(
+        await audit_logger.log_action(
             action="slug_migration",
-            actor_user_id=admin_user.user_id,
+            actor_user_id=admin_user.id,
             actor_email=admin_user.email,
-            details={
+            metadata={
                 "companies_updated": companies_updated,
                 "companies_skipped": companies_skipped,
                 "questions_updated": questions_updated,
                 "questions_skipped": questions_skipped,
                 "errors_count": len(errors)
             },
-            ip_address=request.client.host if request.client else None,
-            user_agent=request.headers.get("user-agent")
+            request=request
         )
         
         return SlugMigrationResponse(
@@ -1436,13 +1437,12 @@ async def migrate_slugs(
     except Exception as e:
         # Log the error
         audit_logger = AuditLoggerService(db)
-        await audit_logger.log(
+        await audit_logger.log_action(
             action="slug_migration_error",
-            actor_user_id=admin_user.user_id,
+            actor_user_id=admin_user.id,
             actor_email=admin_user.email,
-            details={"error": str(e)},
-            ip_address=request.client.host if request.client else None,
-            user_agent=request.headers.get("user-agent")
+            metadata={"error": str(e)},
+            request=request
         )
         
         raise HTTPException(

@@ -1,4 +1,5 @@
 import random
+import re
 from datetime import date, datetime
 from typing import List, Optional
 
@@ -6,6 +7,7 @@ from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
+from ..auth import CurrentUser, OptionalCurrentUser
 from ..db import get_database
 from ..models.question import QuestionPublic, QuestionWithSolved, SmartRandomResponse, QuestionListResponse
 from ..services.streak_service import StreakService
@@ -37,7 +39,7 @@ async def find_company_by_identifier(db: AsyncIOMotorDatabase, identifier: str):
     
     # Try to find by name (case-insensitive)
     company = await db["companies"].find_one({
-        "name": {"$regex": f"^{identifier}$", "$options": "i"}
+        "name": {"$regex": f"^{re.escape(identifier)}$", "$options": "i"}
     })
     if company:
         return company
@@ -74,22 +76,22 @@ def _build_topic_filters(topics_param: str) -> list[dict]:
         topic = topic.strip()
         if not topic:
             continue
-        filters.append({"topics": {"$regex": topic, "$options": "i"}})
+        filters.append({"topics": {"$regex": re.escape(topic), "$options": "i"}})
     return filters
 
 
 @router.get("", response_model=QuestionListResponse)
 async def list_questions(
     company_identifier: str,
+    current_user: OptionalCurrentUser,
     timeframe: Optional[str] = Query(default=None),
     difficulty: Optional[str] = Query(default=None),
     topics: Optional[str] = Query(default=None),
     patterns: Optional[str] = Query(default=None),
     q: Optional[str] = Query(default=None, description="Search query for question title"),
     sort: Optional[str] = Query(default="priority", description="Sort by: priority, recency, difficulty, title"),
-    cursor: Optional[str] = Query(default=None, description="Pagination cursor (question ID)"),
+    cursor: Optional[str] = Query(default=None, description="next_cursor from the previous page"),
     limit: int = Query(default=50, ge=1, le=100, description="Number of results per page"),
-    user_id: Optional[str] = Query(default=None),
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
     """
@@ -102,7 +104,7 @@ async def list_questions(
     - patterns: Comma-separated patterns (OR logic)
     - q: Search query for question title (case-insensitive)
     - sort: Sort order (priority, recency, difficulty, title)
-    - cursor: Pagination cursor (question ID from previous response)
+    - cursor: next_cursor from the previous response
     - limit: Number of results per page (1-100, default 50)
     
     Returns:
@@ -141,18 +143,18 @@ async def list_questions(
     
     # Search by title (case-insensitive)
     if q:
-        query["title"] = {"$regex": q, "$options": "i"}
+        query["title"] = {"$regex": re.escape(q), "$options": "i"}
     
-    # Cursor pagination
+    # The cursor is how many rows have been sent. Comparing ids only works when rows are
+    # sorted by id; with any other order it skipped and repeated questions.
+    offset = 0
     if cursor:
-        try:
-            cursor_obj_id = ObjectId(cursor)
-            query["_id"] = {"$gt": cursor_obj_id}
-        except Exception:
+        if not (cursor.isascii() and cursor.isdigit() and len(cursor) < 10):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Invalid cursor"
             )
+        offset = int(cursor)
     
     # Get total count for current filters
     total_count = await db["questions"].count_documents(query)
@@ -164,13 +166,14 @@ async def list_questions(
         "difficulty": [("difficulty", 1), ("title", 1)],  # EASY < HARD < MEDIUM alphabetically
         "title": [("title", 1)]
     }
-    sort_order = sort_mapping.get(sort, sort_mapping["priority"])
+    # _id last, so equal rows keep the same order on every page
+    sort_order = sort_mapping.get(sort, sort_mapping["priority"]) + [("_id", 1)]
     
     # Get solved question IDs for user
-    solved_ids = await _current_user_solved_ids(db, user_id)
+    solved_ids = await _current_user_solved_ids(db, str(current_user.id) if current_user else None)
 
     # Fetch questions with limit + 1 to check if more results exist
-    cursor_db = db["questions"].find(query).sort(sort_order).limit(limit + 1)
+    cursor_db = db["questions"].find(query).sort(sort_order).skip(offset).limit(limit + 1)
     
     results: list[QuestionWithSolved] = []
     docs = await cursor_db.to_list(length=limit + 1)
@@ -183,7 +186,7 @@ async def list_questions(
     # Determine next cursor
     next_cursor = None
     if has_more and docs:
-        next_cursor = str(docs[-1]["_id"])
+        next_cursor = str(offset + len(docs))
     
     # Convert documents to response models
     for doc in docs:
@@ -209,12 +212,12 @@ async def list_questions(
 @router.get("/random", response_model=SmartRandomResponse, status_code=status.HTTP_200_OK)
 async def random_question(
     company_identifier: str,
+    current_user: CurrentUser,
     timeframe: Optional[str] = Query(default="30_days"),
     update: Optional[str] = Query(default=None),
     difficulty: Optional[str] = Query(default=None),
     topics: Optional[str] = Query(default=None),
     patterns: Optional[str] = Query(default=None),
-    user_id: Optional[str] = Query(default=None),
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
     """
@@ -228,25 +231,13 @@ async def random_question(
     
     Requirements: 5.1-5.11
     """
-    if not user_id:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="user_id required for smart random selection"
-        )
-    
     # Find company by identifier (ID, slug, or name)
     company = await find_company_by_identifier(db, company_identifier)
     if not company:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Company not found")
     
-    try:
-        company_obj_id = company["_id"]
-        user_obj_id = ObjectId(user_id)
-    except Exception:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid user_id"
-        )
+    company_obj_id = company["_id"]
+    user_obj_id = ObjectId(str(current_user.id))
     
     # Build filters
     filters: dict = {"company_id": company_obj_id}
@@ -316,12 +307,12 @@ async def random_question(
 @router.get("/random.json", response_model=SmartRandomResponse, status_code=status.HTTP_200_OK)
 async def random_question_json(
     company_identifier: str,
+    current_user: CurrentUser,
     timeframe: Optional[str] = Query(default="30_days"),
     update: Optional[str] = Query(default=None),
     difficulty: Optional[str] = Query(default=None),
     topics: Optional[str] = Query(default=None),
     patterns: Optional[str] = Query(default=None),
-    user_id: Optional[str] = Query(default=None),
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
     """
@@ -330,25 +321,13 @@ async def random_question_json(
     Uses smart random selection algorithm.
     Requirements: 5.1-5.11
     """
-    if not user_id:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="user_id required for smart random selection"
-        )
-    
     # Find company by identifier (ID, slug, or name)
     company = await find_company_by_identifier(db, company_identifier)
     if not company:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Company not found")
     
-    try:
-        company_obj_id = company["_id"]
-        user_obj_id = ObjectId(user_id)
-    except Exception:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid user_id"
-        )
+    company_obj_id = company["_id"]
+    user_obj_id = ObjectId(str(current_user.id))
     
     # Build filters
     filters: dict = {"company_id": company_obj_id}
@@ -418,12 +397,12 @@ async def random_question_json(
 @router.get("/simple-random.json", response_model=SmartRandomResponse, status_code=status.HTTP_200_OK)
 async def simple_random_question_json(
     company_identifier: str,
+    current_user: CurrentUser,
     timeframe: Optional[str] = Query(default="30_days"),
     update: Optional[str] = Query(default=None),
     difficulty: Optional[str] = Query(default=None),
     topics: Optional[str] = Query(default=None),
     patterns: Optional[str] = Query(default=None),
-    user_id: Optional[str] = Query(default=None),
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
     """
@@ -432,25 +411,13 @@ async def simple_random_question_json(
     Returns a truly random unsolved question that matches the filters.
     No difficulty bias based on performance - all difficulties equally likely.
     """
-    if not user_id:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="user_id required for random selection"
-        )
-    
     # Find company by identifier (ID, slug, or name)
     company = await find_company_by_identifier(db, company_identifier)
     if not company:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Company not found")
     
-    try:
-        company_obj_id = company["_id"]
-        user_obj_id = ObjectId(user_id)
-    except Exception:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid user_id"
-        )
+    company_obj_id = company["_id"]
+    user_obj_id = ObjectId(str(current_user.id))
     
     # Build filters
     filters: dict = {"company_id": company_obj_id}
@@ -532,16 +499,16 @@ async def simple_random_question_json(
 
 @router.post("/{question_id}/solve")
 async def solve_question(
-    company_id: str,  # kept for route parity, not used directly
+    company_identifier: str,  # kept for route parity
     question_id: str,
     body: dict,
+    current_user: CurrentUser,
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
     """
     Mark a question as solved.
     
     Accepts:
-        - user_id: Required user identifier
         - time_spent_seconds: Optional time spent on the question (default: 0)
     
     Returns:
@@ -558,16 +525,9 @@ async def solve_question(
     
     Requirements: 9.1-9.7, 10.1-10.7, 11.1-11.7
     """
-    user_id = body.get("user_id")
     time_spent_seconds = body.get("time_spent_seconds", 0)
-    
-    if not user_id:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or missing user_id",
-        )
     try:
-        user_obj_id = ObjectId(user_id)
+        user_obj_id = ObjectId(str(current_user.id))
         question_obj_id = ObjectId(question_id)
     except Exception:
         raise HTTPException(
@@ -661,16 +621,17 @@ async def solve_question(
 
 @router.delete("/{question_id}/solve")
 async def unsolve_question(
-    company_id: str,  # kept for route parity, not used
+    company_identifier: str,  # kept for route parity
     question_id: str,
     body: dict,
+    current_user: CurrentUser,
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
     """
     Unmark a question as solved.
     
     Accepts:
-        - user_id: Required user identifier
+        - nothing; the learner is the logged-in user
     
     Returns:
         - solved: Boolean confirmation (false)
@@ -685,14 +646,8 @@ async def unsolve_question(
     
     Requirements: 9.1-9.7, 10.1-10.7, 11.1-11.7
     """
-    user_id = body.get("user_id")
-    if not user_id:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or missing user_id",
-        )
     try:
-        user_obj_id = ObjectId(user_id)
+        user_obj_id = ObjectId(str(current_user.id))
         question_obj_id = ObjectId(question_id)
     except Exception:
         raise HTTPException(
@@ -742,9 +697,10 @@ async def unsolve_question(
 
 @router.post("/{question_id}/track-focus")
 async def track_focus_time(
-    company_id: str,  # kept for route parity
+    company_identifier: str,  # kept for route parity
     question_id: str,
     body: dict,
+    current_user: CurrentUser,
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
     """
@@ -756,14 +712,7 @@ async def track_focus_time(
     
     Requirements: 11.1
     """
-    user_id = body.get("user_id")
     time_spent_seconds = body.get("time_spent_seconds", 0)
-    
-    if not user_id:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or missing user_id",
-        )
     
     # Only track if time spent is >= 60 seconds
     if time_spent_seconds < 60:
@@ -773,7 +722,7 @@ async def track_focus_time(
         }
     
     try:
-        user_obj_id = ObjectId(user_id)
+        user_obj_id = ObjectId(str(current_user.id))
         question_obj_id = ObjectId(question_id)
     except Exception:
         raise HTTPException(

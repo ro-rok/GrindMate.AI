@@ -34,6 +34,7 @@ class Settings(BaseSettings):
         (
             "http://localhost:5173,"
             "http://localhost:3000,"
+            "https://grind-mate-ai.vercel.app,"
             "https://grindmate-ai.vercel.app,"
             "https://ro-port.vercel.app"
         ),
@@ -47,12 +48,14 @@ class Settings(BaseSettings):
             return items if items else [
                 "http://localhost:5173",
                 "http://localhost:3000",
+                "https://grind-mate-ai.vercel.app",
                 "https://grindmate-ai.vercel.app",
                 "https://ro-port.vercel.app",
             ]
         return [
             "http://localhost:5173",
             "http://localhost:3000",
+            "https://grind-mate-ai.vercel.app",
             "https://grindmate-ai.vercel.app",
             "https://ro-port.vercel.app",
         ]

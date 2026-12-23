@@ -4,13 +4,17 @@ AI Tutor Router
 Provides endpoints for hint ladder system and chat functionality.
 """
 
+from datetime import datetime, timedelta, UTC
 from typing import Optional
+
+from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException, status, Body
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pydantic import BaseModel, Field
 
 from ..auth import CurrentUser
 from ..db import get_database
+from ..services.rate_limit_service import RateLimitService
 from ..services.tutor_service import get_tutor_service, TutorService
 
 
@@ -253,49 +257,22 @@ async def get_rate_budget(
 
 # Helper functions
 async def _get_rate_budget(user_id: str, db) -> dict:
-    """Get user's remaining rate budget"""
-    from datetime import datetime, timedelta, UTC
-    from bson import ObjectId
+    """
+    Get user's remaining rate budget, from the same record the limits are checked against.
     
-    # Check if user is admin or has BYOK
-    user = await db["users"].find_one({"_id": ObjectId(user_id)})
+    This used to query with a plain date, which MongoDB cannot store, so unlocking a hint
+    failed with a 500 after the hint had already been paid for.
+    """
+    user = await db["users"].find_one({"_id": ObjectId(user_id)}, {"timezone": 1})
+    budget = await RateLimitService(db).get_rate_budget(
+        user_id, (user or {}).get("timezone") or "UTC"
+    )
     
-    # Admin users have unlimited budget
-    if user and user.get("role") == "admin":
+    # Admins and people using their own key have no limit
+    if budget["reset_at"] is None:
         return {
             "tokens_remaining": 999999,
             "requests_remaining": 999999,
             "reset_at": (datetime.now(UTC) + timedelta(days=1)).isoformat()
         }
-    
-    # BYOK users have unlimited budget
-    if user and user.get("byok_groq_key"):
-        return {
-            "tokens_remaining": 999999,
-            "requests_remaining": 999999,
-            "reset_at": (datetime.now(UTC) + timedelta(days=1)).isoformat()
-        }
-    
-    # Get today's rate limit record
-    today = datetime.now(UTC).date()
-    rate_limit = await db["rate_limits"].find_one({
-        "user_id": ObjectId(user_id),
-        "date": today
-    })
-    
-    tokens_used = rate_limit.get("tokens_used", 0) if rate_limit else 0
-    requests_made = rate_limit.get("requests_made", 0) if rate_limit else 0
-    
-    # Calculate remaining (25k tokens, 30 requests per day)
-    tokens_remaining = max(0, 25000 - tokens_used)
-    requests_remaining = max(0, 30 - requests_made)
-    
-    # Calculate reset time (midnight UTC - TODO: use user's timezone)
-    tomorrow = today + timedelta(days=1)
-    reset_at = datetime.combine(tomorrow, datetime.min.time()).isoformat()
-    
-    return {
-        "tokens_remaining": tokens_remaining,
-        "requests_remaining": requests_remaining,
-        "reset_at": reset_at
-    }
+    return budget

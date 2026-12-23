@@ -32,6 +32,10 @@ class TimerStopRequest(BaseModel):
     question_id: str
 
 
+class TimerResetRequest(BaseModel):
+    question_id: str
+
+
 class TimerStateResponse(BaseModel):
     question_id: str
     is_running: bool
@@ -220,6 +224,49 @@ async def stop_timer(
         question_id=request.question_id,
         is_running=False,
         elapsed_seconds=current_time,
+        started_at=None
+    )
+
+
+@router.post("/reset", response_model=TimerStateResponse)
+async def reset_timer(
+    request: TimerResetRequest,
+    current_user: CurrentUser,
+    db: AsyncIOMotorDatabase = Depends(get_database)
+):
+    """
+    Stop the timer and set the time spent on a question back to zero.
+    Solved status, attempts and hints are kept.
+    """
+    try:
+        question_obj_id = ObjectId(request.question_id)
+    except Exception:
+        # Not a valid ObjectId, try to find by titleSlug
+        question = await db["questions"].find_one({"titleSlug": request.question_id})
+        if not question:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid question_id or question not found"
+            )
+        question_obj_id = question["_id"]
+    
+    # No record yet means the time is already zero, so nothing is created
+    await db["user_questions"].update_one(
+        {"user_id": ObjectId(str(current_user.id)), "question_id": question_obj_id},
+        {
+            "$set": {
+                "timer_is_running": False,
+                "timer_started_at": None,
+                "time_spent_seconds": 0,
+                "updated_at": datetime.now(UTC)
+            }
+        }
+    )
+    
+    return TimerStateResponse(
+        question_id=request.question_id,
+        is_running=False,
+        elapsed_seconds=0,
         started_at=None
     )
 

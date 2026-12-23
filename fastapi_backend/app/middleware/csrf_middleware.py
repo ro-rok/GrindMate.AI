@@ -8,11 +8,16 @@ The CSRF token is stored in both:
 For state-changing requests (POST, PUT, DELETE, PATCH), the middleware validates
 that the X-CSRF-Token header matches the csrf_token cookie.
 """
-from fastapi import Request, HTTPException, status
+import logging
+import secrets
+
+from fastapi import Request, status
 from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import Response
+from starlette.responses import JSONResponse
 
 from ..config import get_settings
+
+logger = logging.getLogger("uvicorn")
 
 
 class CSRFMiddleware(BaseHTTPMiddleware):
@@ -69,47 +74,22 @@ class CSRFMiddleware(BaseHTTPMiddleware):
         settings = get_settings()
         csrf_cookie = request.cookies.get(settings.csrf_token_cookie_name)
         
-        # Validate tokens match
-        # For cross-origin requests, the cookie might not be sent due to browser restrictions
-        # In this case, we rely on the header token alone (which is stored in localStorage)
-        # This is still secure because:
-        # 1. The token is generated server-side and returned only on successful auth
-        # 2. The token is cryptographically random (64 chars)
-        # 3. An attacker cannot read localStorage from another origin
+        # A request with no session cookie has no login to abuse, so only the header is required.
+        # With a session, the header must match the cookie: another site can make the browser
+        # send the cookies, but it cannot read the token to put in the header.
+        has_session = settings.access_token_cookie_name in request.cookies
         if not csrf_header:
-            # Log for debugging
-            import logging
-            logger = logging.getLogger(__name__)
-            logger.error(
-                f"CSRF validation failed for {request.method} {request.url.path}: "
-                f"header={'present' if csrf_header else 'missing'}, "
-                f"cookie={'present' if csrf_cookie else 'missing'}, "
-                f"all_cookies={list(request.cookies.keys())}"
-            )
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="CSRF token missing"
-            )
-        
-        # If cookie is present, validate it matches the header
-        # If cookie is missing (cross-origin), accept header alone
-        if csrf_cookie and csrf_header != csrf_cookie:
-            import logging
-            logger = logging.getLogger(__name__)
-            logger.error(
-                f"CSRF token mismatch for {request.method} {request.url.path}: "
-                f"header={csrf_header[:20] if csrf_header else 'None'}..., "
-                f"cookie={csrf_cookie[:20] if csrf_cookie else 'None'}..., "
-                f"header_len={len(csrf_header) if csrf_header else 0}, "
-                f"cookie_len={len(csrf_cookie) if csrf_cookie else 0}"
-            )
-            # For now, log but don't block - accept header token alone
-            # This handles cases where cookie might be stale or not synced
-            logger.warning(f"Accepting header token despite mismatch for {request.url.path}")
-            # raise HTTPException(
-            #     status_code=status.HTTP_403_FORBIDDEN,
-            #     detail="CSRF token mismatch"
-            # )
+            return self._refuse(request, "CSRF token missing")
+        if csrf_cookie or has_session:
+            if not csrf_cookie or not secrets.compare_digest(csrf_header.encode(), csrf_cookie.encode()):
+                return self._refuse(request, "CSRF token mismatch")
         
         # Token is valid, proceed with request
         return await call_next(request)
+    
+    @staticmethod
+    def _refuse(request: Request, reason: str) -> JSONResponse:
+        # Returned, not raised: an HTTPException raised in a middleware reaches the client as a 500.
+        # Never log the token itself.
+        logger.warning(f"{reason}: {request.method} {request.url.path}")
+        return JSONResponse(status_code=status.HTTP_403_FORBIDDEN, content={"detail": reason})

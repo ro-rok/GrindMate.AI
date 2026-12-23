@@ -9,6 +9,7 @@ from typing import List, Dict, Any, Optional
 from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from datetime import datetime
+from ..models.question import topics_to_text
 
 
 class WeakTopic:
@@ -84,7 +85,7 @@ class AnalyticsService:
         for q in questions:
             if q.get("topics"):
                 # Topics are comma-separated strings
-                topics_list = [t.strip() for t in q["topics"].split(",") if t.strip()]
+                topics_list = [t.strip() for t in topics_to_text(q["topics"]).split(",") if t.strip()]
                 question_topics_map[q["_id"]] = topics_list
         
         # Calculate solve rate per topic

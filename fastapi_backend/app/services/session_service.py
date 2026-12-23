@@ -7,11 +7,13 @@ Manages user session states, tracking progress through:
 Requirements: 3.1-3.8, 7.1-7.4
 """
 
+import re
 from datetime import datetime, timedelta
 from typing import Dict, Any, Optional, List
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from bson import ObjectId
 
+from ..models.question import topics_to_text
 from ..db import get_database
 from ..models.tutor_session import TutorSession
 from ..models.session_state import SessionState
@@ -428,7 +430,7 @@ class SessionService:
         # Detect weaknesses based on question topics and hints used
         weaknesses = []
         if question and hints_used >= 2:
-            topics = question.get("topics", "")
+            topics = topics_to_text(question.get("topics")) or ""
             if isinstance(topics, str):
                 topic_list = [t.strip() for t in topics.split(",") if t.strip()]
                 weaknesses = topic_list[:2]  # Take first 2 topics as weaknesses
@@ -447,10 +449,10 @@ class SessionService:
         recommended_questions = []
         if question:
             # Find questions with similar topics
-            topics = question.get("topics", "")
+            topics = topics_to_text(question.get("topics")) or ""
             if topics:
                 cursor = self.db["questions"].find({
-                    "topics": {"$regex": topics.split(",")[0] if "," in topics else topics, "$options": "i"},
+                    "topics": {"$regex": re.escape(topics.split(",")[0].strip()), "$options": "i"},
                     "_id": {"$ne": question["_id"]}
                 }).limit(5)
                 

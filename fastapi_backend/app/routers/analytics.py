@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from bson import ObjectId
 
 from ..auth import CurrentUser
+from ..models.question import topics_to_text
 from ..db import get_database
 
 logger = logging.getLogger("uvicorn")
@@ -226,7 +227,7 @@ async def get_user_stats(
         if time_spent == 0:  # Skip questions with no time data
             continue
             
-        topics = question.get("topics", "")
+        topics = topics_to_text(question.get("topics")) or ""
         
         # Parse topics (comma-separated string)
         if isinstance(topics, str):

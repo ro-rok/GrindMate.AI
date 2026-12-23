@@ -7,6 +7,7 @@ session tracking, and smart random selection.
 Requirements: 4.1-4.5, 6.5, 7.2-7.4, 9.1-9.11, 13.1-13.8
 """
 
+import logging
 from typing import Optional, List
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, status, Query

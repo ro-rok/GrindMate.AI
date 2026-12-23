@@ -12,6 +12,7 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 from pydantic import BaseModel, Field
 
 from ..auth import CurrentUser
+from ..models.question import topics_to_text
 from ..db import get_database
 from ..services.smart_random import SmartRandomService
 
@@ -98,7 +99,7 @@ async def get_smart_random_question(
             if isinstance(question["topics"], str):
                 topic_tags = [t.strip() for t in question["topics"].split(",") if t.strip()]
             elif isinstance(question["topics"], list):
-                topic_tags = question["topics"]
+                topic_tags = [t.strip() for t in topics_to_text(question["topics"]).split(",") if t.strip()]
         
         # Add patterns as tags
         if question.get("patterns"):

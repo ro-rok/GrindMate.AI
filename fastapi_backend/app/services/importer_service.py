@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
+from ..models.question import topics_to_text
 from .sanitizer_service import SanitizerService, get_sanitizer_service
 from .parser_service import ParserService, get_parser_service
 from .normalizer_service import NormalizerService, NormalizedQuestion, get_normalizer_service
@@ -316,7 +317,7 @@ class ImporterService:
                 'source': question.source,
                 'paidOnly': question.paidOnly,
                 'status': question.status,
-                'topics': question.topics,
+                'topics': topics_to_text(question.topics),
                 'acceptance_rate': question.acRate,
                 'frequency': question.frequency,
                 'updated_at': current_time
@@ -363,7 +364,7 @@ class ImporterService:
                             'difficulty': question.difficulty,
                             'frequency': question.frequency,
                             'acceptance_rate': question.acRate,
-                            'topics': question.topics,
+                            'topics': topics_to_text(question.topics),
                             'paidOnly': question.paidOnly,
                             'status': question.status,
                             'link': question.link,
@@ -453,7 +454,7 @@ class ImporterService:
             'link': question.link,
             'paidOnly': question.paidOnly,
             'status': question.status,
-            'topics': question.topics,
+            'topics': topics_to_text(question.topics),
             'acRate': question.acRate,
             'frequency': question.frequency,
             'source': question.source
