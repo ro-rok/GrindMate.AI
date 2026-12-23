@@ -1,492 +1,182 @@
+"""The signed-in learner: streak, numbers, model keys and settings, and leaving."""
+from typing import Any
+
 from bson import ObjectId
-from fastapi import APIRouter, Depends, HTTPException, status
-from motor.motor_asyncio import AsyncIOMotorDatabase
-from pydantic import BaseModel
-from typing import Optional, List, Dict, Any
-from datetime import date, datetime, timezone
+from fastapi import APIRouter, Depends, Request, Response
+from pydantic import BaseModel, Field
 
-from ..db import get_database
 from ..auth import CurrentUser
-from ..models.user import UserPublic, public_user
-from ..services.streak_service import StreakService
-from ..services.analytics_service import AnalyticsService
-from ..services.encryption_service import get_encryption_service
-from ..services.security_question_service import (
-    get_security_question_by_id,
-    hash_security_answer,
-)
-
+from ..core.clock import valid_zone
+from ..core.errors import AppError
+from ..core.security import verify_secret
+from ..db import get_database
+from ..learning import analytics, progress
+from ..llm import keys, registry
+from ..llm import service as llm
+from ..models.user import public_user
+from ..services import account, throttle
+from ..services.security_question_service import get_security_question_by_id, hash_security_answer
+from .auth import clear_auth_cookies
 
 router = APIRouter(tags=["users"])
 
 
-class StreakResponse(BaseModel):
-    """Response model for streak endpoint"""
-    current_streak: int
-    longest_streak: int
-    last_solve_date: Optional[date]
-    calendar_heatmap: List[dict]  # [{"date": "2025-01-22", "count": 3}, ...]
+class GroqKey(BaseModel):
+    groq_api_key: str = Field(max_length=400)
 
 
-class WeakTopicResponse(BaseModel):
-    """Response model for weak topic"""
-    topic: str
-    solve_rate: float
-    attempts: int
-    solved: int
+class ApiKey(BaseModel):
+    api_key: str = Field(max_length=400)
 
 
-class PatternDistributionItem(BaseModel):
-    """Response model for pattern distribution item"""
-    solved: int
-    total: int
+class ModelChoice(BaseModel):
+    provider: str = Field(max_length=20)
+    model: str = Field(max_length=80)
+    effort: str = Field(max_length=10)
 
 
-class SolveStatsResponse(BaseModel):
-    """Response model for solve statistics"""
-    total_solved: int
-    by_difficulty: Dict[str, int]
-    solve_rate_last_10: float
-    solved_today: int = 0
-    time_spent_today_seconds: int = 0
+class Settings(BaseModel):
+    timezone: str | None = Field(default=None, max_length=64)
+    preferences: dict[str, Any] | None = None
+    security_question_id: int | None = None
+    security_answer: str | None = Field(default=None, max_length=200)
+    current_password: str | None = Field(default=None, max_length=200)
+    review_intervals: list[int] | None = Field(default=None, max_length=6)
 
 
-class RateBudgetResponse(BaseModel):
-    """Response model for rate budget information"""
-    tokens_remaining: int
-    requests_remaining: int
-    reset_at: Optional[datetime]
-    byok_enabled: bool = False
+@router.get("/users/me/streak")
+async def streak(current_user: CurrentUser, db=Depends(get_database)):
+    return await progress.streak(db, current_user)
 
 
-class BYOKRequest(BaseModel):
-    """Request model for setting BYOK API key"""
-    groq_api_key: str
+@router.get("/users/me/analytics")
+async def my_analytics(current_user: CurrentUser, db=Depends(get_database)):
+    return await analytics.summary(db, current_user)
 
 
-class BYOKResponse(BaseModel):
-    """Response model for BYOK operations"""
-    success: bool
-    message: str
-    byok_enabled: bool
+@router.post("/users/reset_progress", status_code=204)
+@router.post("/users/reset_progress.json", status_code=204)
+async def reset_progress(body: dict, current_user: CurrentUser, db=Depends(get_database)):
+    # Only ever the signed-in learner; a user_id in the request is ignored.
+    problem_ids = None
+    if body.get("company_id"):
+        if not ObjectId.is_valid(str(body["company_id"])):
+            raise AppError(400, "Invalid company_id")
+        problem_ids = await db["associations"].distinct("problem_id", {"company_id": ObjectId(str(body["company_id"]))})
+    await account.reset_progress(db, ObjectId(str(current_user.id)), problem_ids)
 
 
-class UserUpdateRequest(BaseModel):
-    """Request model for updating user settings"""
-    timezone: Optional[str] = None
-    preferences: Optional[Dict[str, Any]] = None
-    security_question_id: Optional[int] = None
-    security_answer: Optional[str] = None
+# ---- tutor models and keys ----
+
+async def _llm_settings(db, user_id: str) -> dict:
+    from ..models.user import UserInDB
+
+    user = UserInDB.from_doc(await db["users"].find_one({"_id": ObjectId(user_id)}))
+    status = keys.status(user)
+    try:
+        chosen = llm.resolve(user)
+        current = {"provider": chosen.model.provider, "model": chosen.model.id, "effort": chosen.effort,
+                   "own_key": chosen.own, "problem": None}
+    except AppError as exc:
+        current = {**(user.llm_preferences or {}), "own_key": False, "problem": exc.message}
+    return {"providers": [{"id": p, "name": name, **status[p]} for p, name in registry.PROVIDERS.items()],
+            "models": registry.public_models(), "current": current,
+            "billing_note": "With your own key the provider bills you directly, at its own prices. "
+                            "GrindMate never switches you to another model or payer without asking."}
 
 
-class StreakInfo(BaseModel):
-    """Streak information for analytics response"""
-    current: int
-    longest: int
-    last_solve_date: Optional[date]
+@router.get("/users/me/llm")
+async def llm_settings(current_user: CurrentUser, db=Depends(get_database)):
+    return await _llm_settings(db, str(current_user.id))
 
 
-class RecentQuestionResponse(BaseModel):
-    """Response model for recent question"""
-    question_id: str
-    title: str
-    company: Optional[str] = None
-    difficulty: Optional[str] = None
-    last_active: Optional[datetime] = None
+@router.put("/users/me/llm/keys/{provider}")
+async def save_key(provider: str, body: ApiKey, current_user: CurrentUser, db=Depends(get_database)):
+    await throttle.hit(db, "save_key", str(current_user.id), 10, 3600)
+    await keys.save_key(db, str(current_user.id), provider, body.api_key)
+    return await _llm_settings(db, str(current_user.id))
 
 
-class AnalyticsResponse(BaseModel):
-    """Response model for analytics endpoint"""
-    streak: StreakInfo
-    solve_stats: SolveStatsResponse
-    weak_topics: List[WeakTopicResponse]
-    pattern_distribution: Dict[str, PatternDistributionItem]
-    rate_budget: RateBudgetResponse
-    recent_question: Optional[RecentQuestionResponse] = None
+@router.delete("/users/me/llm/keys/{provider}")
+async def delete_key(provider: str, current_user: CurrentUser, db=Depends(get_database)):
+    await keys.delete_key(db, str(current_user.id), provider)
+    return await _llm_settings(db, str(current_user.id))
 
 
-@router.get("/users/me/streak", response_model=StreakResponse)
-async def get_user_streak(
-    current_user: CurrentUser,
-    db: AsyncIOMotorDatabase = Depends(get_database),
-):
-    """
-    Get current user's streak information.
-    
-    Returns:
-        - current_streak: Number of consecutive days with at least one solve
-        - longest_streak: Highest streak ever achieved
-        - last_solve_date: Date of most recent solve
-        - calendar_heatmap: Last 30 days of solve activity
-    
-    Requirements: 10.1-10.7
-    """
-    streak_service = StreakService(db)
-    
-    # Get calendar heatmap data (last 30 days)
-    calendar_heatmap = await streak_service.get_calendar_heatmap_data(
-        user_id=current_user.id,
-        timezone=current_user.timezone,
-        days=30
-    )
-    
-    return StreakResponse(
-        current_streak=current_user.current_streak,
-        longest_streak=current_user.longest_streak,
-        last_solve_date=current_user.last_solve_date,
-        calendar_heatmap=calendar_heatmap
-    )
+@router.put("/users/me/llm/preferences")
+async def choose_model(body: ModelChoice, current_user: CurrentUser, db=Depends(get_database)):
+    model = registry.find(body.provider, body.model)
+    if not model:
+        raise AppError(400, "Unknown model", code="model_unknown")
+    if body.effort not in model.efforts:
+        raise AppError(400, f"{model.label} does not support “{body.effort}” effort.", code="effort_unsupported")
+    if not model.free and not keys.stored(current_user, model.provider):
+        raise AppError(400, f"Add your {registry.PROVIDERS[model.provider]} key first.", code="key_required")
+    await db["users"].update_one({"_id": ObjectId(str(current_user.id))}, {"$set": {"llm_preferences": body.model_dump()}})
+    return await _llm_settings(db, str(current_user.id))
 
 
-@router.post("/users/reset_progress", status_code=status.HTTP_204_NO_CONTENT)
-@router.post("/users/reset_progress.json", status_code=status.HTTP_204_NO_CONTENT)
-async def reset_progress(
-    body: dict,
-    current_user: CurrentUser,
-    db: AsyncIOMotorDatabase = Depends(get_database),
-):
-    """
-    Mirrors UsersController#reset_progress:
-    - Resets the logged-in user only
-    - Optional company_id to scope which questions are reset
-    """
-    # The learner is always the logged-in user. A user_id sent by the caller is ignored.
-    user_obj_id = ObjectId(str(current_user.id))
-
-    company_id = body.get("company_id")
-
-    if company_id:
-        try:
-            company_obj_id = ObjectId(company_id)
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid company_id",
-            )
-
-        # Find all questions for this company
-        q_cursor = db["questions"].find(
-            {"company_id": company_obj_id}, {"_id": 1}
-        )
-        question_ids = [doc["_id"] async for doc in q_cursor]
-        if question_ids:
-            await db["user_questions"].delete_many(
-                {"user_id": user_obj_id, "question_id": {"$in": question_ids}}
-            )
-    else:
-        await db["user_questions"].delete_many({"user_id": user_obj_id})
-
-    return
+@router.post("/users/me/byok")
+async def set_groq_key(body: GroqKey, current_user: CurrentUser, db=Depends(get_database)):
+    await throttle.hit(db, "save_key", str(current_user.id), 10, 3600)
+    await keys.save_key(db, str(current_user.id), "groq", body.groq_api_key)
+    return {"success": True, "message": "Your Groq key is saved. Groq now bills these requests to you.", "byok_enabled": True}
 
 
-@router.get("/users/me/analytics", response_model=AnalyticsResponse)
-async def get_user_analytics(
-    current_user: CurrentUser,
-    db: AsyncIOMotorDatabase = Depends(get_database),
-):
-    """
-    Get comprehensive analytics for the current user.
-    
-    Returns:
-        - streak: Current and longest streak information
-        - solve_stats: Total solved count, by difficulty, and recent solve rate
-        - weak_topics: Topics with <50% solve rate and ≥3 attempts
-        - pattern_distribution: Solve statistics for all patterns
-        - rate_budget: Remaining AI usage budget
-    
-    Requirements: 11.1-11.7
-    """
-    analytics_service = AnalyticsService(db)
-    
-    # Calculate weak topics
-    weak_topics = await analytics_service.calculate_weak_topics(current_user.id)
-    weak_topics_response = [
-        WeakTopicResponse(
-            topic=wt.topic,
-            solve_rate=wt.solve_rate,
-            attempts=wt.attempts,
-            solved=wt.solved
-        )
-        for wt in weak_topics
-    ]
-    
-    # Calculate pattern distribution
-    pattern_distribution = await analytics_service.calculate_pattern_distribution(current_user.id)
-    pattern_distribution_response = {
-        pattern: PatternDistributionItem(
-            solved=stats.solved,
-            total=stats.total
-        )
-        for pattern, stats in pattern_distribution.items()
-    }
-    
-    # Calculate solve stats by difficulty
-    by_difficulty = await analytics_service.calculate_solve_stats_by_difficulty(current_user.id)
-    
-    # Calculate total solved
-    total_solved = sum(by_difficulty.values())
-    
-    # Calculate recent solve rate
-    solve_rate_last_10 = await analytics_service.calculate_recent_solve_rate(current_user.id, last_n=10)
-    
-    # Calculate time spent today and solved today
-    today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
-    user_obj_id = ObjectId(current_user.id)
-    
-    # Get today's activity
-    today_questions = await db["user_questions"].find({
-        "user_id": user_obj_id,
-        "updated_at": {"$gte": today_start}
-    }).to_list(length=None)
-    
-    solved_today = 0
-    for q in today_questions:
-        if q.get("solved") and q.get("solved_at"):
-            solved_at = q.get("solved_at")
-            # Handle both timezone-aware and naive datetimes
-            if isinstance(solved_at, datetime):
-                if solved_at.tzinfo is None:
-                    # Assume UTC if naive
-                    solved_at = solved_at.replace(tzinfo=timezone.utc)
-                if solved_at >= today_start:
-                    solved_today += 1
-    time_spent_today = sum(q.get("time_spent_seconds", 0) for q in today_questions)
-    
-    # Get recent question (last attempted/opened)
-    recent_question_doc = await db["user_questions"].find_one(
-        {"user_id": user_obj_id},
-        sort=[("last_attempt_at", -1)]
-    )
-    
-    recent_question = None
-    if recent_question_doc and recent_question_doc.get("question_id"):
-        question_doc = await db["questions"].find_one({"_id": recent_question_doc["question_id"]})
-        if question_doc:
-            recent_question = RecentQuestionResponse(
-                question_id=str(recent_question_doc["question_id"]),
-                title=question_doc.get("title", "Unknown"),
-                company=question_doc.get("company_name"),
-                difficulty=question_doc.get("difficulty"),
-                last_active=recent_question_doc.get("last_attempt_at")
-            )
-    
-    # Build response
-    return AnalyticsResponse(
-        streak=StreakInfo(
-            current=current_user.current_streak,
-            longest=current_user.longest_streak,
-            last_solve_date=current_user.last_solve_date
-        ),
-        solve_stats=SolveStatsResponse(
-            total_solved=total_solved,
-            by_difficulty=by_difficulty,
-            solve_rate_last_10=solve_rate_last_10,
-            solved_today=solved_today,
-            time_spent_today_seconds=time_spent_today
-        ),
-        weak_topics=weak_topics_response,
-        pattern_distribution=pattern_distribution_response,
-        rate_budget=RateBudgetResponse(
-            tokens_remaining=current_user.rate_budget_tokens,
-            requests_remaining=current_user.rate_budget_requests,
-            reset_at=current_user.rate_budget_reset_at,
-            byok_enabled=bool(current_user.byok_groq_key) if hasattr(current_user, 'byok_groq_key') else False
-        ),
-        recent_question=recent_question
-    )
+@router.delete("/users/me/byok")
+async def remove_groq_key(current_user: CurrentUser, db=Depends(get_database)):
+    await keys.delete_key(db, str(current_user.id), "groq")
+    return {"success": True, "message": "Your Groq key is removed.", "byok_enabled": False}
 
 
+@router.get("/users/me/byok/status")
+async def groq_key_status(current_user: CurrentUser):
+    enabled = bool(keys.stored(current_user, "groq"))
+    return {"success": True, "message": "BYOK enabled" if enabled else "BYOK not enabled", "byok_enabled": enabled}
 
 
-@router.post("/users/me/byok", response_model=BYOKResponse)
-async def set_byok_key(
-    request: BYOKRequest,
-    current_user: CurrentUser,
-    db: AsyncIOMotorDatabase = Depends(get_database),
-):
-    """
-    Set or update user's BYOK (Bring Your Own Key) Groq API key.
-    
-    When a user provides their own API key, they bypass rate limits.
-    The key is encrypted before storage.
-    
-    Args:
-        request: Contains the Groq API key
-        
-    Returns:
-        Success status and confirmation message
-    
-    Requirements: 13.5, 13.6
-    """
-    encryption_service = get_encryption_service()
-    
-    # Validate API key format (basic check)
-    api_key = request.groq_api_key.strip()
-    if not api_key:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="API key cannot be empty"
-        )
-    
-    # Encrypt the API key
-    encrypted_key = encryption_service.encrypt_api_key(api_key)
-    
-    # Update user document
-    await db["users"].update_one(
-        {"_id": ObjectId(current_user.id)},
-        {"$set": {"byok_groq_key": encrypted_key}}
-    )
-    
-    return BYOKResponse(
-        success=True,
-        message="BYOK API key set successfully. Rate limits are now bypassed.",
-        byok_enabled=True
-    )
+# ---- account ----
+
+@router.patch("/users/me")
+async def update_settings(body: Settings, current_user: CurrentUser, db=Depends(get_database)):
+    user_id = ObjectId(str(current_user.id))
+    changes: dict = {}
+    if body.timezone is not None:
+        if not valid_zone(body.timezone):
+            raise AppError(422, "Unknown timezone")
+        changes["timezone"] = body.timezone
+    if body.preferences is not None:
+        allowed = {"reduced_motion": bool, "theme": str}
+        for name, value in body.preferences.items():
+            if name in allowed and isinstance(value, allowed[name]):
+                changes[f"preferences.{name}"] = value[:20] if isinstance(value, str) else value
+    if body.review_intervals is not None:
+        days = body.review_intervals
+        if not days or any(not 1 <= d <= 365 for d in days) or sorted(set(days)) != days:
+            raise AppError(422, "Review gaps must be different whole days from 1 to 365, smallest first.")
+        changes["learning_preferences.review_intervals"] = days
+    if body.security_question_id is not None:
+        # A recovery answer is a second way into the account, so changing it needs the password.
+        await throttle.hit(db, "password_check", str(user_id), 10, 900)
+        doc = await db["users"].find_one({"_id": user_id})
+        if not body.current_password or not verify_secret(body.current_password, doc.get("encrypted_password", "")):
+            raise AppError(403, "Enter your current password to change the recovery question.", code="password_required")
+        if not (body.security_answer or "").strip():
+            raise AppError(422, "Security answer is required when updating security question")
+        if not get_security_question_by_id(body.security_question_id):
+            raise AppError(422, "Invalid security question ID")
+        changes["security_question_id"] = body.security_question_id
+        changes["security_answer_hash"] = hash_security_answer(body.security_answer)
+    if not changes:
+        raise AppError(400, "No update data provided")
+    doc = await db["users"].find_one({"_id": user_id})
+    if not isinstance(doc.get("preferences"), dict) and any(k.startswith("preferences.") for k in changes):
+        await db["users"].update_one({"_id": user_id}, {"$set": {"preferences": {}}})
+    await db["users"].update_one({"_id": user_id}, {"$set": changes})
+    return public_user(await db["users"].find_one({"_id": user_id}))
 
 
-@router.delete("/users/me/byok", response_model=BYOKResponse)
-async def remove_byok_key(
-    current_user: CurrentUser,
-    db: AsyncIOMotorDatabase = Depends(get_database),
-):
-    """
-    Remove user's BYOK API key and return to standard rate limits.
-    
-    Returns:
-        Success status and confirmation message
-    
-    Requirements: 13.5, 13.6
-    """
-    # Remove BYOK key from user document
-    await db["users"].update_one(
-        {"_id": ObjectId(current_user.id)},
-        {"$unset": {"byok_groq_key": ""}}
-    )
-    
-    return BYOKResponse(
-        success=True,
-        message="BYOK API key removed. Standard rate limits now apply.",
-        byok_enabled=False
-    )
-
-
-@router.get("/users/me/byok/status", response_model=BYOKResponse)
-async def get_byok_status(
-    current_user: CurrentUser,
-    db: AsyncIOMotorDatabase = Depends(get_database),
-):
-    """
-    Check if user has BYOK enabled.
-    
-    Returns:
-        BYOK status
-    
-    Requirements: 13.5, 13.6
-    """
-    user = await db["users"].find_one({"_id": ObjectId(current_user.id)})
-    
-    byok_enabled = bool(user and user.get("byok_groq_key"))
-    
-    return BYOKResponse(
-        success=True,
-        message="BYOK enabled" if byok_enabled else "BYOK not enabled",
-        byok_enabled=byok_enabled
-    )
-
-
-@router.patch("/users/me", response_model=UserPublic)
-async def update_user_settings(
-    request: UserUpdateRequest,
-    current_user: CurrentUser,
-    db: AsyncIOMotorDatabase = Depends(get_database),
-):
-    """
-    Update user settings (timezone, preferences).
-    
-    Args:
-        request: Contains optional timezone and preferences
-        
-    Returns:
-        Updated user data
-    """
-    update_data = {}
-    
-    if request.timezone is not None:
-        update_data["timezone"] = request.timezone
-    
-    if request.preferences is not None:
-        update_data["preferences"] = request.preferences
-    
-    # Handle security question update
-    if request.security_question_id is not None:
-        if not request.security_answer:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Security answer is required when updating security question",
-            )
-        # Validate question ID exists
-        question = get_security_question_by_id(request.security_question_id)
-        if not question:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Invalid security question ID",
-            )
-        # Hash the security answer
-        update_data["security_question_id"] = request.security_question_id
-        update_data["security_answer_hash"] = hash_security_answer(request.security_answer)
-    
-    if not update_data:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No update data provided"
-        )
-    
-    # Update user document
-    result = await db["users"].update_one(
-        {"_id": ObjectId(current_user.id)},
-        {"$set": update_data}
-    )
-    
-    # matched, not modified: saving the value you already have is not an error
-    if result.matched_count == 0:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="User not found"
-        )
-    
-    # Fetch updated user
-    updated_user = await db["users"].find_one({"_id": ObjectId(current_user.id)})
-    
-    return public_user(updated_user)
-
-
-@router.delete("/users/me", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_user_account(
-    current_user: CurrentUser,
-    db: AsyncIOMotorDatabase = Depends(get_database),
-):
-    """
-    Delete user account and all associated data.
-    
-    This will permanently delete:
-    - User document
-    - All user_questions (solved status)
-    - Any other user-related data
-    
-    This action cannot be undone.
-    """
-    user_obj_id = ObjectId(current_user.id)
-    
-    # Delete all user_questions
-    await db["user_questions"].delete_many({"user_id": user_obj_id})
-    
-    # Delete user document
-    result = await db["users"].delete_one({"_id": user_obj_id})
-    
-    if result.deleted_count == 0:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="User not found"
-        )
-    
-    return
+@router.delete("/users/me", status_code=204)
+async def delete_account(current_user: CurrentUser, request: Request, response: Response, db=Depends(get_database)):
+    await account.delete_account(db, ObjectId(str(current_user.id)))
+    clear_auth_cookies(request, response)

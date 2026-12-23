@@ -1,4 +1,5 @@
-from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorDatabase
+from motor.motor_asyncio import AsyncIOMotorClient
+
 from .config import get_settings
 
 _client: AsyncIOMotorClient | None = None
@@ -7,14 +8,10 @@ _client: AsyncIOMotorClient | None = None
 def get_client() -> AsyncIOMotorClient:
     global _client
     if _client is None:
-        settings = get_settings()
-        _client = AsyncIOMotorClient(settings.mongodb_uri)
+        # tz_aware: dates come back marked as UTC, so clients never read them as local time.
+        _client = AsyncIOMotorClient(get_settings().mongodb_uri, tz_aware=True)
     return _client
 
 
 def get_database():
-    settings = get_settings()
-    client = get_client()
-    return client[settings.mongodb_db]
-
-
+    return get_client()[get_settings().mongodb_db]

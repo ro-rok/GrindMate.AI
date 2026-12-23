@@ -1,61 +1,30 @@
 """
-Script to set a user as admin
+Make an existing account an admin, or take that away. Admin is only ever granted here, by someone
+who can reach the database; nothing about an account's email address grants it.
 
-Usage: python set_admin.py <username>
+    python set_admin.py person@example.com
+    python set_admin.py person@example.com --remove
 """
-
+import argparse
 import asyncio
 import sys
-from motor.motor_asyncio import AsyncIOMotorClient
-from app.config import get_settings
+
+from app.db import get_database
 
 
-async def set_admin(username: str):
-    """Set a user as admin by username"""
-    settings = get_settings()
-    
-    # Connect to MongoDB
-    client = AsyncIOMotorClient(settings.mongodb_uri)
-    db = client[settings.mongodb_db]
-    
-    try:
-        # Find user by username
-        user = await db["users"].find_one({"username": username})
-        
-        if not user:
-            print(f"❌ User '{username}' not found")
-            return False
-        
-        # Update user role to admin
-        result = await db["users"].update_one(
-            {"username": username},
-            {"$set": {"role": "admin"}}
-        )
-        
-        if result.modified_count > 0:
-            print(f"✅ User '{username}' is now an admin!")
-            return True
-        else:
-            print(f"ℹ️  User '{username}' was already an admin")
-            return True
-            
-    except Exception as e:
-        print(f"❌ Error: {e}")
-        return False
-    finally:
-        client.close()
-
-
-async def main():
-    if len(sys.argv) < 2:
-        print("Usage: python set_admin.py <username>")
-        print("Example: python set_admin.py therock17899")
-        sys.exit(1)
-    
-    username = sys.argv[1]
-    success = await set_admin(username)
-    sys.exit(0 if success else 1)
+async def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("email")
+    parser.add_argument("--remove", action="store_true")
+    args = parser.parse_args()
+    role = "user" if args.remove else "admin"
+    result = await get_database()["users"].update_one({"email": args.email}, {"$set": {"role": role}})
+    if not result.matched_count:
+        print("No account with that email.")
+        return 1
+    print(f"Role is now: {role}")
+    return 0
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    sys.exit(asyncio.run(main()))

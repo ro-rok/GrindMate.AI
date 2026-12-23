@@ -58,7 +58,7 @@ def test_solved_marks_are_only_shown_to_their_owner(person, visitor, raw, compan
 
 def test_random_question_uses_the_session(person, visitor, raw, company):
     ada = person()
-    for path in ["random", "random.json", "simple-random.json"]:
+    for path in ["random", "random.json"]:
         url = f"/companies/acme-labs/questions/{path}"
         assert visitor().get(url, params={"user_id": ada.id}).status_code == 401
         assert ada.get(url, params={"timeframe": "all_time"}).status_code == 200, path
@@ -67,7 +67,7 @@ def test_random_question_uses_the_session(person, visitor, raw, company):
 def test_calls_that_cost_money_or_change_data_need_a_login(visitor, person, raw, company, outside):
     v = visitor()
     v.headers["X-CSRF-Token"] = "x"
-    for path in [f"/questions/{first(raw)}/chat", f"/questions/{first(raw)}/chat.json", "/companies/acme-labs/refresh", "/patterns/reload"]:
+    for path in [f"/questions/{first(raw)}/chat", f"/questions/{first(raw)}/chat.json", f"/api/admin/companies/{company}/refresh", "/patterns/reload"]:
         assert v.post(path, json={"message": "hi"}).status_code == 401, path
     assert person().post("/patterns/reload").status_code == 403
     assert outside == []
@@ -75,7 +75,8 @@ def test_calls_that_cost_money_or_change_data_need_a_login(visitor, person, raw,
 
 def test_profile_update_never_returns_secrets(person, raw):
     ada = person()
-    r = ada.patch("/users/me", json={"timezone": "Asia/Kolkata", "security_question_id": 1, "security_answer": "Pune"})
+    r = ada.patch("/users/me", json={"timezone": "Asia/Kolkata", "security_question_id": 1, "security_answer": "Pune",
+                                   "current_password": PASSWORD})
     assert r.status_code == 200, r.text
     assert r.json()["timezone"] == "Asia/Kolkata"
     assert not [k for k in r.json() if "hash" in k or "password" in k or "groq" in k]
@@ -124,7 +125,7 @@ def test_log_out_clears_the_cookies(person):
 
 def test_password_reset_logs_out_everywhere(person, visitor):
     ada = person()
-    ada.patch("/users/me", json={"security_question_id": 1, "security_answer": "Pune"})
+    assert ada.patch("/users/me", json={"security_question_id": 1, "security_answer": "Pune", "current_password": PASSWORD}).status_code == 200
     r = visitor().post("/auth/forget-password/verify.json", json={"email": ada.email, "security_answer": "Pune", "new_password": "new password"})
     assert r.status_code == 200, r.text
     assert ada.post("/auth/refresh", json={}).status_code == 401
@@ -179,12 +180,12 @@ def test_editing_topics_keeps_the_company_page_working(admin, visitor, raw, comp
     q = first(raw)
     r = admin.patch(f"/api/admin/questions/{q}", json={"topics": [{"name": "Graph", "slug": "graph"}, {"name": "Stack"}]})
     assert r.status_code == 200, r.text
-    assert raw.questions.find_one({"_id": ObjectId(q)})["topics"] == "Graph, Stack"
+    assert raw.problems.find_one({"_id": ObjectId(q)})["topics"] == "Graph, Stack"
 
 
 def test_topics_saved_as_a_list_by_the_old_version_still_load(visitor, person, raw, company):
     q = first(raw)
-    raw.questions.update_one({"_id": ObjectId(q)}, {"$set": {"topics": [{"name": "Graph"}, "Stack"]}})
+    raw.problems.update_one({"_id": ObjectId(q)}, {"$set": {"topics": [{"name": "Graph"}, "Stack"]}})
     v = visitor()
     assert v.get(f"/questions/{q}").json()["topics"] == "Graph, Stack"
     for path in ["/companies/acme-labs/questions.json", "/companies/acme-labs/questions?limit=100", "/companies/acme-labs/topics"]:
@@ -193,7 +194,7 @@ def test_topics_saved_as_a_list_by_the_old_version_still_load(visitor, person, r
         assert "Graph" in r.text
     ada = person()
     ada.post(f"/questions/{q}/solve", json={})
-    assert ada.get("/analytics/user/stats").status_code == 200
+    assert ada.get("/users/me/analytics").status_code == 200
 
 
 def test_timer_reset(person, raw, company):
@@ -228,7 +229,7 @@ def test_quick_chat_stops_at_the_daily_limit(person, raw, company, outside):
     outside.clear()
     assert ada.post(f"/questions/{first(raw)}/chat", json={"message": "hi"}).status_code == 429
     assert outside == []
-    assert ada.post("/questions/not-an-id/chat", json={}).status_code in (404, 429)
+    assert ada.post("/questions/not-an-id/chat", json={"message": "hi"}).status_code == 404
 
 
 def test_unlocking_a_hint_answers(person, raw, company):
@@ -245,10 +246,3 @@ def test_admin_actions_appear_in_the_log(admin, raw, company):
     assert r.status_code == 200, r.text
     assert len(r.json()["logs"]) == 2
     assert len(admin.get("/api/admin/audit-logs", params={"actor": admin.id}).json()["logs"]) == 2
-
-
-def test_adding_slugs_works(admin, raw, company):
-    raw.questions.update_one({"title": "Question 0"}, {"$unset": {"titleSlug": ""}})
-    r = admin.post("/api/admin/migrate/slugs")
-    assert r.status_code == 200, r.text
-    assert raw.questions.find_one({"title": "Question 0"})["titleSlug"] == "question-0"

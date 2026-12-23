@@ -1,162 +1,137 @@
 """
-Fixtures for the API tests. Nothing leaves the machine: the database is in memory
-and calls to Groq, LeetCode or GitHub are answered here.
+Fixtures for the API tests. They use a real MongoDB (a throwaway database that is dropped
+afterwards), so indexes, atomic updates and migrations behave as they do in production.
+Nothing else leaves the machine: model providers, LeetCode and GitHub are answered here.
+
+    MONGODB_TEST_URI=mongodb://127.0.0.1:27017 pytest
 """
+import json
 import os
+from collections import deque
+from urllib.parse import urlsplit
+
+MONGODB_URI = os.environ.get("MONGODB_TEST_URI", "mongodb://127.0.0.1:27017")
+# The tests delete everything in their database, so they only ever talk to this machine.
+if urlsplit(MONGODB_URI).hostname not in ("127.0.0.1", "localhost", "::1"):
+    raise RuntimeError("MONGODB_TEST_URI must point at a local MongoDB.")
 
 os.environ.update(
-    SECRET_KEY="tests-only",
+    APP_ENV="test",
+    MONGODB_URI=MONGODB_URI,
+    MONGODB_DB_NAME=f"grindmate_test_{os.getpid()}",
+    SECRET_KEY="tests-only-" + "x" * 32,
     GROQ_API_KEY="stub",
     FRONTEND_ORIGINS="http://localhost:5173",
     BACKEND_BASE_URL="http://testserver",
     ENCRYPTION_KEY="MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
 )
 
-import types
-
-import bcrypt
-import bson
-import httpx
-import pytest
-
-mongomock = pytest.importorskip("mongomock")
-
-if not hasattr(bcrypt, "__about__"):  # passlib 1.7 with bcrypt 4+
-    bcrypt.__about__ = types.SimpleNamespace(__version__=bcrypt.__version__)
-    _hashpw = bcrypt.hashpw
-    bcrypt.hashpw = lambda password, salt: _hashpw(password[:72], salt)
-
-
-class Cursor:
-    def __init__(self, cursor):
-        self.cursor = cursor
-
-    def sort(self, *a, **k):
-        self.cursor = self.cursor.sort(*a, **k)
-        return self
-
-    def skip(self, n):
-        self.cursor = self.cursor.skip(n)
-        return self
-
-    def limit(self, n):
-        self.cursor = self.cursor.limit(n)
-        return self
-
-    async def to_list(self, length=None):
-        rows = list(self.cursor)
-        return rows[:length] if length else rows
-
-    def __aiter__(self):
-        self.rows = iter(self.cursor)
-        return self
-
-    async def __anext__(self):
-        try:
-            return next(self.rows)
-        except StopIteration:
-            raise StopAsyncIteration
-
-
-def storable(*args):
-    """mongomock accepts values that MongoDB refuses (a plain date, for one). Refuse them too."""
-    for a in args:
-        if isinstance(a, (dict, list)):
-            bson.encode({"v": a})
-
-
-class Collection:
-    def __init__(self, collection):
-        self.collection = collection
-
-    def find(self, *a, **k):
-        storable(*a)
-        return Cursor(self.collection.find(*a, **k))
-
-    def aggregate(self, pipeline, **k):
-        storable(pipeline)
-        return Cursor(self.collection.aggregate(pipeline))
-
-    def __getattr__(self, name):
-        method = getattr(self.collection, name)
-
-        async def call(*a, **k):
-            if name in ("create_index", "create_indexes"):
-                return "ok"
-            storable(*a)
-            return method(*a, **k)
-
-        return call
-
-
-class Database:
-    def __init__(self, database):
-        self.database = database
-
-    def __getitem__(self, name):
-        return Collection(self.database[name])
-
-    def __getattr__(self, name):
-        return Collection(self.database[name])
-
-    async def command(self, *a, **k):
-        return {"ok": 1}
-
-
-class Client:
-    def __init__(self):
-        self.client = mongomock.MongoClient()
-
-    def __getitem__(self, name):
-        return Database(self.client[name])
-
-
-import app.db as app_db  # noqa: E402
-
-app_db._client = Client()
-
+import httpx  # noqa: E402
+import httpx2  # noqa: E402
+import pytest  # noqa: E402
+from anyio.from_thread import start_blocking_portal  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from pymongo import MongoClient  # noqa: E402
 
+from app.catalog import migrate  # noqa: E402
 from app.config import get_settings  # noqa: E402
+from app.db import get_database  # noqa: E402
+from app.init_db import create_indexes  # noqa: E402
 from app.main import app as application  # noqa: E402
 from app.middleware import RateLimitMiddleware  # noqa: E402
 
 PASSWORD = "correct horse"
 
 
+@pytest.fixture(scope="session")
+def portal():
+    """One event loop for every test client, because the database driver belongs to one loop."""
+    with start_blocking_portal() as running:
+        yield running
+
+
+@pytest.fixture(scope="session")
+def mongo(portal):
+    client = MongoClient(MONGODB_URI, tz_aware=True, serverSelectionTimeoutMS=3000)
+    client.admin.command("ping")
+    name = get_settings().mongodb_db
+    assert name.startswith("grindmate_test_")
+    client.drop_database(name)
+    assert portal.call(lambda: create_indexes(get_database())) == []
+    yield client[name]
+    client.drop_database(name)
+    client.close()
+
+
 @pytest.fixture
-def raw():
-    """The in-memory database, emptied, for arranging and checking data directly."""
-    database = app_db._client.client[get_settings().mongodb_db]
-    for name in database.list_collection_names():
-        database[name].delete_many({})
-    RateLimitMiddleware.ip_requests.clear()
-    RateLimitMiddleware.account_requests.clear()
-    return database
+def raw(mongo):
+    """The test database, emptied, for arranging and checking data directly."""
+    for name in mongo.list_collection_names():
+        mongo[name].delete_many({})
+    RateLimitMiddleware.hits.clear()
+    return mongo
+
+
+@pytest.fixture
+def run(portal):
+    """Run an async function on the same loop the app uses: run(fn, *args)."""
+    return portal.call
+
+
+class Outside(list):
+    """Hosts the app tried to reach, what it sent, and what the model should say next."""
+
+    def __init__(self):
+        super().__init__()
+        self.requests: list[dict] = []
+        self.replies: deque = deque()  # a string, or (status, headers)
 
 
 @pytest.fixture
 def outside(monkeypatch):
-    """Hosts the app tried to reach."""
-    hosts = []
+    seen = Outside()
 
-    async def send(self, request, **k):
-        hosts.append(request.url.host)
-        if request.url.host == "api.groq.com":
-            body = {"choices": [{"message": {"content": "stub"}}], "usage": {"total_tokens": 100}}
-            return httpx.Response(200, request=request, json=body)
-        if request.url.host == "leetcode.com":
-            return httpx.Response(200, request=request, json={"data": {"question": {"content": "<p>text</p>"}}})
+    async def send(client, request, **k):
+        host = request.url.host
+        if host == "testserver":
+            raise AssertionError("test clients do not use this path")
+        seen.append(host)
+        body = json.loads(request.content) if request.content else None
+        seen.requests.append({"host": host, "path": request.url.path, "body": body, "headers": dict(request.headers)})
+        if host in ("api.groq.com", "api.openai.com"):
+            reply = seen.replies.popleft() if seen.replies else "stub"
+            if not isinstance(reply, str):
+                return httpx.Response(reply[0], request=request, headers=reply[1], json={"error": {"message": "secret detail"}})
+            if host == "api.groq.com":
+                data = {"choices": [{"message": {"content": reply}}], "usage": {"total_tokens": 100}}
+            else:
+                data = {"status": "completed", "usage": {"input_tokens": 80, "output_tokens": 20},
+                        "output": [{"type": "message", "content": [{"type": "output_text", "text": reply}]}]}
+            return httpx.Response(200, request=request, json=data)
+        if host == "leetcode.com":
+            question = {"content": "<p>Given an array of integers, return two indices that add to the target.</p>"
+                                   "<p>Constraints: 2 &lt;= nums.length &lt;= 10000</p>"}
+            return httpx.Response(200, request=request, json={"data": {"question": question}})
         return httpx.Response(404, request=request)
 
+    async def refuse(client, request, **k):
+        raise AssertionError(f"unexpected outbound request to {request.url.host}")
+
     monkeypatch.setattr(httpx.AsyncClient, "send", send)
-    return hosts
+    monkeypatch.setattr(httpx2.AsyncClient, "send", refuse)
+    return seen
 
 
 @pytest.fixture
-def visitor(raw, outside):
+def visitor(raw, outside, portal):
     """Makes browsers that are not logged in."""
-    return lambda: TestClient(application, raise_server_exceptions=False)
+
+    def make():
+        browser = TestClient(application, raise_server_exceptions=False)
+        browser.portal = portal
+        return browser
+
+    return make
 
 
 @pytest.fixture
@@ -182,16 +157,16 @@ def admin(person, raw):
 
 
 @pytest.fixture
-def company(raw):
-    """A company with 25 questions; many share a frequency, so ties matter."""
+def company(raw, run):
+    """A company with 25 questions, carried into the catalog the way existing data is."""
     company_id = raw.companies.insert_one({"name": "Acme (Labs)", "slug": "acme-labs"}).inserted_id
     raw.questions.insert_many(
-        {
+        [{
             "title": f"Question {i}", "titleSlug": f"question-{i}", "difficulty": "EASY",
             "link": f"https://leetcode.com/problems/question-{i}/", "topics": "Array, Hash Table",
             "frequency": (i * 7) % 5, "acceptance_rate": 0.5, "timeframe": "all_time",
             "company_id": company_id, "removed": False,
-        }
-        for i in range(25)
+        } for i in range(25)]
     )
+    run(lambda: migrate.apply(get_database()))
     return company_id

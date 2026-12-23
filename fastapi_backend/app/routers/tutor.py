@@ -1,278 +1,177 @@
-"""
-AI Tutor Router
-
-Provides endpoints for hint ladder system and chat functionality.
-"""
-
-from datetime import datetime, timedelta, UTC
-from typing import Optional
-
+"""Hints, chat, quick questions and tutor sessions. All model calls go through tutor.pipeline."""
 from bson import ObjectId
-from fastapi import APIRouter, Depends, HTTPException, status, Body
-from motor.motor_asyncio import AsyncIOMotorDatabase
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 
 from ..auth import CurrentUser
+from ..catalog import store
+from ..core.clock import aware, utcnow
+from ..core.errors import AppError, oid
 from ..db import get_database
-from ..services.rate_limit_service import RateLimitService
-from ..services.tutor_service import get_tutor_service, TutorService
+from ..learning import progress
+from ..llm import quota
+from ..models.question import topics_to_text
+from ..tutor import pipeline
+
+router = APIRouter(tags=["tutor"])
 
 
-router = APIRouter(prefix="/questions", tags=["tutor"])
+class HintRequest(BaseModel):
+    override: bool = False  # kept so older clients are not rejected; levels always open in order
+    language: str | None = Field(default=None, max_length=20)
 
 
-# Request/Response Models
-class HintUnlockRequest(BaseModel):
-    override: bool = Field(default=False, description="Skip sequential unlock validation")
-
-
-class HintUnlockResponse(BaseModel):
-    hint_level: int
-    hint_content: str
-    tokens_used: int
-    rate_budget_remaining: int
+class QuickRequest(BaseModel):
+    message: str = Field(max_length=20_000)
+    tutor_mode: str = "socratic"
+    code: str | None = Field(default=None, max_length=100_000)
 
 
 class ChatRequest(BaseModel):
-    message: str = Field(..., description="User's message to the AI tutor")
-    tutor_mode: str = Field(default="socratic", description="Tutoring mode: socratic, eli5, or interview")
-    code: Optional[str] = Field(default=None, description="Optional code snippet from user")
+    question_id: str = Field(max_length=200)
+    message: str = Field(max_length=20_000)
+    tutor_mode: str = "socratic"
+    user_code: str | None = Field(default=None, max_length=100_000)
+    language: str | None = Field(default=None, max_length=20)
 
 
-class ChatResponse(BaseModel):
-    response: str
-    tokens_used: int
-    rate_budget_remaining: int
-    cached: bool
-    misconception_detected: Optional[str] = None
+class SessionStart(BaseModel):
+    question_id: str = Field(max_length=200)
 
 
-class RateBudgetResponse(BaseModel):
-    tokens_remaining: int
-    requests_remaining: int
-    reset_at: str
+class SessionUpdate(BaseModel):
+    session_id: str
+    elapsed_time: int = Field(ge=0, le=7 * 24 * 3600)
+    state: str | None = Field(default=None, max_length=30)
+    hints_used: int | None = Field(default=None, ge=0, le=6)
 
 
-@router.post(
-    "/{question_id}/hints/{level}/unlock",
-    response_model=HintUnlockResponse,
-    status_code=status.HTTP_200_OK
-)
-async def unlock_hint(
-    question_id: str,
-    level: int,
-    current_user: CurrentUser,
-    request: HintUnlockRequest,
-    db: AsyncIOMotorDatabase = Depends(get_database),
-    tutor_service: TutorService = Depends(get_tutor_service)
-):
-    """
-    Unlock a hint level for a question.
-    
-    Validates sequential unlock (level N requires N-1 unlocked) unless override flag is set.
-    Returns hint content and token usage.
-    Updates user's hint_unlocks tracking.
-    
-    Requirements: 6.8, 6.9
-    """
-    # Validate hint level
-    if level < 1 or level > 6:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Hint level must be between 1 and 6"
-        )
-    
-    try:
-        # Unlock hint
-        result = await tutor_service.unlock_hint(
-            user_id=str(current_user.id),
-            question_id=question_id,
-            hint_level=level,
-            override=request.override
-        )
-        
-        # Get remaining rate budget
-        rate_budget = await _get_rate_budget(str(current_user.id), db)
-        
-        return HintUnlockResponse(
-            hint_level=level,
-            hint_content=result["hint_content"],
-            tokens_used=result["tokens_used"],
-            rate_budget_remaining=rate_budget["tokens_remaining"]
-        )
-        
-    except ValueError as e:
-        # Sequential unlock validation failed
-        if "Must unlock level" in str(e):
-            # Get unlocked levels for error response
-            unlocked_levels = await tutor_service.get_unlocked_hints(
-                str(current_user.id), question_id
-            )
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail={
-                    "error": str(e),
-                    "unlocked_levels": unlocked_levels
-                }
-            )
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(e)
-        )
-    
-    except HTTPException:
-        # Rate limit or other HTTP exceptions - re-raise
-        raise
-    
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to unlock hint: {str(e)}"
-        )
+class SessionEnd(BaseModel):
+    session_id: str
+    final_state: str = Field(max_length=30)
+    total_time: int = Field(ge=0, le=7 * 24 * 3600)
 
 
-@router.post(
-    "/{question_id}/chat",
-    response_model=ChatResponse,
-    status_code=status.HTTP_200_OK
-)
-async def chat_with_tutor(
-    question_id: str,
-    current_user: CurrentUser,
-    request: ChatRequest,
-    db: AsyncIOMotorDatabase = Depends(get_database),
-    tutor_service: TutorService = Depends(get_tutor_service)
-):
-    """
-    Chat with AI tutor about a question.
-    
-    Accepts message, tutor_mode, and optional code.
-    Generates AI response with context from conversation history.
-    Tracks conversation history and token usage.
-    Returns response with token usage and cache status.
-    
-    Requirements: 6.1-6.9, 7.1-7.7
-    """
-    # Validate tutor mode
-    valid_modes = ["socratic", "eli5", "interview"]
-    if request.tutor_mode not in valid_modes:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid tutor_mode. Must be one of: {', '.join(valid_modes)}"
-        )
-    
-    try:
-        # Send chat message
-        result = await tutor_service.chat(
-            user_id=str(current_user.id),
-            question_id=question_id,
-            message=request.message,
-            tutor_mode=request.tutor_mode,
-            code=request.code
-        )
-        
-        # Get remaining rate budget
-        rate_budget = await _get_rate_budget(str(current_user.id), db)
-        
-        return ChatResponse(
-            response=result["response"],
-            tokens_used=result["tokens_used"],
-            rate_budget_remaining=rate_budget["tokens_remaining"],
-            cached=result["cached"],
-            misconception_detected=result.get("misconception_detected")
-        )
-        
-    except HTTPException:
-        # Rate limit or other HTTP exceptions - re-raise
-        raise
-    
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to process chat message: {str(e)}"
-        )
+@router.get("/questions/rate-budget")
+async def rate_budget(current_user: CurrentUser, db=Depends(get_database)):
+    return await quota.budget(db, str(current_user.id), current_user.timezone)
 
 
-@router.get(
-    "/{question_id}/hints",
-    response_model=dict,
-    status_code=status.HTTP_200_OK
-)
-async def get_unlocked_hints(
-    question_id: str,
-    current_user: CurrentUser,
-    tutor_service: TutorService = Depends(get_tutor_service)
-):
-    """
-    Get list of unlocked hint levels for a question.
-    
-    Returns list of hint levels (1-6) that the user has unlocked.
-    """
-    try:
-        unlocked_levels = await tutor_service.get_unlocked_hints(
-            str(current_user.id), question_id
-        )
-        
-        return {
-            "question_id": question_id,
-            "unlocked_levels": unlocked_levels
-        }
-        
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to get unlocked hints: {str(e)}"
-        )
+@router.get("/questions/{question_ref}/hints")
+async def hints(question_ref: str, current_user: CurrentUser, db=Depends(get_database)):
+    problem = await store.require_problem(db, question_ref)
+    return {"question_id": str(problem["_id"]),
+            "unlocked_levels": await pipeline.opened_levels(db, str(current_user.id), problem["_id"])}
 
 
-@router.get(
-    "/rate-budget",
-    response_model=RateBudgetResponse,
-    status_code=status.HTTP_200_OK
-)
-async def get_rate_budget(
-    current_user: CurrentUser,
-    db: AsyncIOMotorDatabase = Depends(get_database)
-):
-    """
-    Get user's current rate budget (tokens and requests remaining).
-    
-    Returns remaining tokens, requests, and reset time.
-    """
-    try:
-        budget = await _get_rate_budget(str(current_user.id), db)
-        
-        return RateBudgetResponse(
-            tokens_remaining=budget["tokens_remaining"],
-            requests_remaining=budget["requests_remaining"],
-            reset_at=budget["reset_at"]
-        )
-        
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to get rate budget: {str(e)}"
-        )
+@router.post("/questions/{question_ref}/hints/{level}/unlock")
+async def unlock(question_ref: str, level: int, current_user: CurrentUser, request: HintRequest | None = None,
+                 db=Depends(get_database)):
+    out = await pipeline.hint(db, current_user, question_ref, level, language=(request or HintRequest()).language)
+    budget = await quota.budget(db, str(current_user.id), current_user.timezone)
+    return {"hint_level": out["level"], "hint_content": out["content"], "tokens_used": out["tokens"], "cached": out["cached"],
+            "model": (out["meta"] or {}).get("model"), "rate_budget_remaining": budget["requests_remaining"]}
 
 
-# Helper functions
-async def _get_rate_budget(user_id: str, db) -> dict:
-    """
-    Get user's remaining rate budget, from the same record the limits are checked against.
-    
-    This used to query with a plain date, which MongoDB cannot store, so unlocking a hint
-    failed with a 500 after the hint had already been paid for.
-    """
-    user = await db["users"].find_one({"_id": ObjectId(user_id)}, {"timezone": 1})
-    budget = await RateLimitService(db).get_rate_budget(
-        user_id, (user or {}).get("timezone") or "UTC"
-    )
-    
-    # Admins and people using their own key have no limit
-    if budget["reset_at"] is None:
-        return {
-            "tokens_remaining": 999999,
-            "requests_remaining": 999999,
-            "reset_at": (datetime.now(UTC) + timedelta(days=1)).isoformat()
-        }
-    return budget
+@router.post("/questions/{question_ref}/chat")
+@router.post("/questions/{question_ref}/chat.json")
+async def quick_question(question_ref: str, body: QuickRequest, current_user: CurrentUser, db=Depends(get_database)):
+    out = await pipeline.chat(db, current_user, question_ref, body.message, mode=body.tutor_mode, code=body.code, purpose="quick")
+    budget = await quota.budget(db, str(current_user.id), current_user.timezone)
+    usage = None if out["meta"]["own_key"] else {"requests_left": budget["requests_remaining"], "request_limit": budget["request_limit"]}
+    return {"reply": out["text"], "response": out["text"], "help_level": out["help_level"], "model": out["meta"]["model"], "usage": usage}
+
+
+async def _session(db, user_id: str, problem_id: ObjectId) -> dict:
+    """One running tutor session per problem."""
+    key = {"user_id": ObjectId(user_id), "question_id": problem_id, "session_end_time": None}
+    found = await db["tutor_sessions"].find_one(key, sort=[("session_start_time", -1)])
+    if found:
+        return found
+    now = utcnow()
+    doc = {**key, "session_start_time": now, "tutor_mode": "socratic", "messages_count": 0, "solved": False,
+           "time_spent_seconds": 0, "final_state": "not_started", "created_at": now, "updated_at": now}
+    doc["_id"] = (await db["tutor_sessions"].insert_one(doc)).inserted_id
+    return doc
+
+
+@router.post("/tutor/chat")
+async def chat(body: ChatRequest, current_user: CurrentUser, db=Depends(get_database)):
+    problem = await store.require_problem(db, body.question_id)
+    session = await _session(db, str(current_user.id), problem["_id"])
+    out = await pipeline.chat(db, current_user, body.question_id, body.message, mode=body.tutor_mode, code=body.user_code,
+                              language=body.language, session_id=session["_id"],
+                              purpose="review" if body.tutor_mode == "code_review" else "chat")
+    await db["tutor_sessions"].update_one(
+        {"_id": session["_id"]}, {"$inc": {"messages_count": 2}, "$set": {"tutor_mode": body.tutor_mode[:20], "updated_at": utcnow()}})
+    levels = await pipeline.opened_levels(db, str(current_user.id), problem["_id"])
+    budget = await quota.budget(db, str(current_user.id), current_user.timezone)
+    return {"response_text": out["text"], "hints_used_count": len(levels), "help_level": out["help_level"],
+            "session_id": str(session["_id"]), "tokens_remaining": budget["tokens_remaining"],
+            "requests_remaining": budget["requests_remaining"], "model": out["meta"]["model"],
+            "effort": out["meta"]["effort"], "own_key": out["meta"]["own_key"]}
+
+
+@router.post("/tutor/session/initialize")
+async def start_session(body: SessionStart, current_user: CurrentUser, db=Depends(get_database)):
+    problem = await store.require_problem(db, body.question_id)
+    session = await _session(db, str(current_user.id), problem["_id"])
+    await progress.open_attempt(db, current_user.id, problem["_id"])
+    return {"session_id": str(session["_id"]), "message": "Session initialized successfully"}
+
+
+async def _own_session(db, user_id: str, session_id: str, changes: dict) -> dict:
+    session = await db["tutor_sessions"].find_one_and_update(
+        {"_id": oid(session_id, "session_id"), "user_id": ObjectId(user_id)}, {"$set": {**changes, "updated_at": utcnow()}})
+    if not session:
+        raise AppError(404, "Session not found")
+    return session
+
+
+@router.post("/tutor/session/update")
+async def update_session(body: SessionUpdate, current_user: CurrentUser, db=Depends(get_database)):
+    changes = {"time_spent_seconds": body.elapsed_time}
+    if body.state:
+        changes["final_state"] = body.state
+    await _own_session(db, str(current_user.id), body.session_id, changes)
+    return {"success": True}
+
+
+@router.post("/tutor/session/end")
+async def end_session(body: SessionEnd, current_user: CurrentUser, db=Depends(get_database)):
+    # Marking the problem solved is the solve route's job; this only closes the tutor session.
+    await _own_session(db, str(current_user.id), body.session_id, {
+        "session_end_time": utcnow(), "final_state": body.final_state, "time_spent_seconds": body.total_time,
+        "solved": body.final_state == "solved"})
+    return {"success": True, "message": "Session ended successfully"}
+
+
+@router.get("/tutor/sessions")
+async def sessions(current_user: CurrentUser, limit: int = Query(default=20, ge=1, le=100), db=Depends(get_database)):
+    user_id = ObjectId(str(current_user.id))
+    rows = await db["tutor_sessions"].find({"user_id": user_id}).sort("session_start_time", -1).limit(limit).to_list(length=limit)
+    problems = await store.problems_by_id(db, {r["question_id"] for r in rows})
+    out = []
+    for row in rows:
+        problem = problems.get(row["question_id"], {})
+        levels = await pipeline.opened_levels(db, str(current_user.id), row["question_id"])
+        topics = [t.strip() for t in (topics_to_text(problem.get("topics")) or "").split(",") if t.strip()]
+        out.append({
+            "session_id": str(row["_id"]), "question_id": str(row["question_id"]),
+            "question_title": problem.get("title", "Removed question"), "question_difficulty": problem.get("difficulty", "MEDIUM"),
+            "date": aware(row["session_start_time"]).isoformat(), "tutor_mode": row.get("tutor_mode", "socratic"),
+            "hints_used": len(levels), "solved": bool(row.get("solved")), "time_spent_seconds": row.get("time_spent_seconds", 0),
+            # Only what older versions stored; nothing is generated or guessed here.
+            "ai_summary": row.get("ai_summary"), "weaknesses_detected": row.get("weaknesses_detected", []),
+            "recurring_mistakes": row.get("recurring_mistakes", []),
+            "recommended_topics": row.get("recommended_topics") or (topics[:3] if len(levels) >= 3 else []),
+            "recommended_questions": [],
+        })
+    return {"sessions": out}
+
+
+@router.post("/tutor/reset")
+async def reset(body: SessionStart, current_user: CurrentUser, db=Depends(get_database)):
+    problem = await store.require_problem(db, body.question_id)
+    await pipeline.reset_conversation(db, str(current_user.id), problem["_id"])
+    return {"message": "Tutor conversation reset successfully"}

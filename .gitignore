@@ -35,3 +35,31 @@
 /config/master.key
 
 LINKEDIN_POSTS_GRINDMATE.md
+
+# Real data never goes into Git: database dumps, exports and backups
+*.backup
+*.bak
+*.dump
+*.bson
+*.sql
+*.sql.gz
+*.sqlite3
+*.archive
+db_cluster*
+/dump/
+/data/
+mongodump/
+
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.p12
+
+# Build output and local tools
+node_modules/
+__pycache__/
+.pytest_cache/
+.venv*/
+frontend/dist/

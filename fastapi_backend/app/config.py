@@ -1,82 +1,78 @@
-import os
+"""All settings come from environment variables (or .env). Production refuses unsafe defaults."""
 from functools import lru_cache
-from pydantic import AnyHttpUrl, field_validator, ConfigDict
+from typing import List, Literal
+
+from cryptography.fernet import Fernet
+from pydantic import AliasChoices, ConfigDict, Field
 from pydantic_settings import BaseSettings
-from typing import List
+
+DEFAULT_SECRET = "change-me-in-production"
 
 
 class Settings(BaseSettings):
-    model_config = ConfigDict(
-        env_file=".env",
-        env_file_encoding="utf-8",
-        extra="ignore"  # Ignore extra fields from .env file
-    )
-    
-    # MongoDB
-    mongodb_uri: str = os.getenv(
-        "MONGODB_URI",
-        "mongodb://127.0.0.1:27017/leetcode_tracker_development",
-    )
-    mongodb_db: str = os.getenv("MONGODB_DB_NAME", "grindmate-db")
+    model_config = ConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
-    # Auth / security
-    secret_key: str = os.getenv("SECRET_KEY", "change-me-in-production")
+    # Fails closed: anything that does not say it is development or a test is production.
+    app_env: Literal["development", "test", "production"] = "production"
+
+    mongodb_uri: str = "mongodb://127.0.0.1:27017/leetcode_tracker_development"
+    mongodb_db: str = Field("grindmate-db", validation_alias=AliasChoices("MONGODB_DB_NAME", "mongodb_db"))
+
+    secret_key: str = DEFAULT_SECRET
+    encryption_key: str = ""
     access_token_cookie_name: str = "session"
     refresh_token_cookie_name: str = "refresh_token"
     csrf_token_cookie_name: str = "csrf_token"
-    access_token_expire_minutes: int = 15  # 15 minutes (short-lived)
-    refresh_token_expire_days: int = 7  # 7 days sliding window
+    access_token_expire_minutes: int = 15
+    refresh_token_expire_days: int = 7
 
-    # CORS
-    backend_base_url: str = os.getenv("BACKEND_BASE_URL", "http://localhost:8000")
-    frontend_origins: str = os.getenv(
-        "FRONTEND_ORIGINS",
-        (
-            "http://localhost:5173,"
-            "http://localhost:3000,"
-            "https://grind-mate-ai.vercel.app,"
-            "https://grindmate-ai.vercel.app,"
-            "https://ro-port.vercel.app"
-        ),
+    backend_base_url: str = "http://localhost:8000"
+    frontend_origins: str = (
+        "http://localhost:5173,http://localhost:3000,"
+        "https://grind-mate-ai.vercel.app,https://grindmate-ai.vercel.app"
     )
+    # How many reverse proxies sit in front of the app. 0 means X-Forwarded-For is ignored.
+    trusted_proxy_count: int = 0
+
+    # Language models. Server keys are only ever used for the free Groq tier.
+    groq_api_key: str | None = None
+    groq_default_model: str = "openai/gpt-oss-20b"
+    free_requests_per_day: int = 30
+    free_tokens_per_day: int = 40_000
+    global_free_requests_per_day: int = 900
+    global_free_tokens_per_day: int = 180_000
+    max_concurrent_requests_per_user: int = 2
+    llm_timeout_seconds: float = 45.0
+
+    # Problem text is fetched from LeetCode's public GraphQL endpoint and cached.
+    leetcode_content_fetch: bool = True
+    dataset_source_repo: str = "liquidslr/leetcode-company-wise-problems"  # empty turns fetching off
+    dataset_dir: str = ""
+    snapshot_retention_days: int = 180
+    tutor_retention_days: int = 90
+
+    @property
+    def is_production(self) -> bool:
+        return self.app_env == "production"
 
     @property
     def frontend_origins_list(self) -> List[str]:
-        """Parse comma-separated frontend origins string into a list"""
-        if isinstance(self.frontend_origins, str):
-            items = [i.strip() for i in self.frontend_origins.split(",") if i.strip()]
-            return items if items else [
-                "http://localhost:5173",
-                "http://localhost:3000",
-                "https://grind-mate-ai.vercel.app",
-                "https://grindmate-ai.vercel.app",
-                "https://ro-port.vercel.app",
-            ]
-        return [
-            "http://localhost:5173",
-            "http://localhost:3000",
-            "https://grind-mate-ai.vercel.app",
-            "https://grindmate-ai.vercel.app",
-            "https://ro-port.vercel.app",
-        ]
+        return [o.strip().rstrip("/") for o in self.frontend_origins.split(",") if o.strip()]
 
-    # External APIs
-    groq_api_key: str | None = os.getenv("GROQ_API_KEY")
-    groq_api_key_2: str | None = os.getenv("GROQ_API_KEY_2")
-    groq_api_url: str = "https://api.groq.com/openai/v1/chat/completions"
-    
-    def get_available_groq_keys(self) -> List[str]:
-        """Get list of available Groq API keys (filters out None values)"""
-        keys = []
-        if self.groq_api_key:
-            keys.append(self.groq_api_key)
-        if self.groq_api_key_2:
-            keys.append(self.groq_api_key_2)
-        return keys
+    def startup_problems(self) -> list[str]:
+        """Settings that are unsafe in production."""
+        problems = []
+        if self.secret_key == DEFAULT_SECRET or len(self.secret_key) < 32:
+            problems.append("SECRET_KEY must be a random value of at least 32 characters")
+        try:
+            Fernet(self.encryption_key.encode())
+        except (ValueError, TypeError):
+            problems.append("ENCRYPTION_KEY must be a Fernet key")
+        if "*" in self.frontend_origins:
+            problems.append("FRONTEND_ORIGINS must list exact origins")
+        return problems
 
 
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
-
-

@@ -1,0 +1,22 @@
+# Secret scanning. Run locally with:  gitleaks dir .
+# CI scans the working tree and the commits of each change (.github/workflows/app-ci.yml).
+[extend]
+useDefault = true
+
+[[rules]]
+id = "mongodb-uri-with-password"
+description = "MongoDB connection string with a password"
+regex = '''mongodb(\+srv)?://[^:/\s"'<>$]+:[^@\s"'<>$]{3,}@'''
+
+[[rules]]
+id = "groq-api-key"
+description = "Groq API key"
+regex = '''gsk_[A-Za-z0-9]{40,}'''
+
+[allowlist]
+description = "Values that are placeholders or test-only, never real"
+paths = [
+  '''(^|/)node_modules/''',
+  '''fastapi_backend/tests/conftest\.py''',
+  '''(^|/)\.venv[^/]*/''',
+]

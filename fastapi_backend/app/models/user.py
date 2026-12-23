@@ -1,20 +1,9 @@
-from datetime import datetime, date
-from typing import Optional, Dict, Any
-from pydantic import BaseModel, EmailStr
-from .common import MongoModel, PyObjectId
+from datetime import date, datetime
+from typing import Any, Dict, Optional
 
+from pydantic import BaseModel
 
-class UserInCreate(BaseModel):
-    email: EmailStr
-    password: str
-    timezone: Optional[str] = "UTC"
-    security_question_id: Optional[int] = None
-    security_answer: Optional[str] = None
-
-
-class UserInLogin(BaseModel):
-    email: EmailStr
-    password: str
+from .common import MongoModel
 
 
 class UserPreferences(BaseModel):
@@ -23,7 +12,7 @@ class UserPreferences(BaseModel):
 
 
 class UserPublic(MongoModel):
-    email: EmailStr
+    email: str
     role: str = "user"
     legacy_id: Optional[int] = None
     current_streak: int = 0
@@ -40,12 +29,11 @@ class UserPublic(MongoModel):
 
 
 class UserSession(UserPublic):
-    """Answer to sign in and sign up: the user plus the token for X-CSRF-Token"""
     csrf_token: str
 
 
 def public_user(doc: Dict[str, Any]) -> UserPublic:
-    """The parts of a user document that may leave the server. Everything else is dropped."""
+    """Only the fields named on UserPublic ever leave the server."""
     fields = {k: v for k, v in doc.items() if k in UserPublic.model_fields and v is not None}
     if not isinstance(fields.get("preferences", {}), dict):
         fields.pop("preferences")
@@ -54,7 +42,7 @@ def public_user(doc: Dict[str, Any]) -> UserPublic:
 
 
 class UserInDB(MongoModel):
-    email: EmailStr
+    email: str
     encrypted_password: str
     role: str = "user"
     legacy_id: Optional[int] = None
@@ -65,11 +53,20 @@ class UserInDB(MongoModel):
     rate_budget_tokens: int = 25000
     rate_budget_requests: int = 30
     rate_budget_reset_at: Optional[datetime] = None
-    byok_groq_key: Optional[str] = None
+    byok_groq_key: Optional[str] = None  # legacy field; new keys live in llm_keys
+    llm_keys: Dict[str, str] = {}
+    llm_key_hints: Dict[str, str] = {}
+    llm_preferences: Dict[str, Any] = {}
+    learning_preferences: Dict[str, Any] = {}
+    token_version: int = 0
     tutor_mode: str = "socratic"
     is_premium: bool = False
-    preferences: Dict[str, Any] = {"reduced_motion": False, "theme": "dark"}
+    preferences: Any = None
     security_question_id: Optional[int] = None
     security_answer_hash: Optional[str] = None
 
-
+    @classmethod
+    def from_doc(cls, doc: Dict[str, Any]) -> "UserInDB":
+        fields = {k: v for k, v in doc.items() if k in cls.model_fields and v is not None}
+        fields["id"] = doc["_id"]
+        return cls(**fields)

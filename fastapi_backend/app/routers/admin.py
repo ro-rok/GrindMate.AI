@@ -1,1451 +1,339 @@
 """
-Admin API Router
-
-Provides administrative endpoints for:
-- GraphQL dump import (preview and commit)
-- Company refresh operations
-- Question management (search, edit, mark removed)
-- Audit log viewing
-
-All routes require admin authentication via verify_admin middleware.
-Import endpoints have rate limiting (10 requests/hour).
-
-Requirements: 14.1-14.9
+Catalog imports and corrections. Every change is staged, previewed and then approved;
+nothing here applies outside data in a single step.
 """
-
-from datetime import datetime, date
-from typing import Optional, List, Dict, Any
-import logging
 import re
+
 from bson import ObjectId
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from fastapi.encoders import jsonable_encoder
-from motor.motor_asyncio import AsyncIOMotorDatabase
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
 
+from ..auth import AdminUser
+from ..catalog import imports, parse, source, store
+from ..catalog.identity import DIFFICULTIES, TIMEFRAMES, as_percent, company_slug
+from ..core.clock import aware, utcnow
+from ..core.errors import AppError, oid
 from ..db import get_database
-from ..middleware.admin_middleware import AdminUser
-from ..services.importer_service import ImporterService
-from ..services.audit_logger_service import AuditLoggerService
-from ..services.refresh_csv import refresh_company_questions
-from ..models.question import QuestionPublic, topics_to_text
-from ..models.audit_log import AuditLog
-from .admin_errors import ParsingError, ValidationError, DatabaseError
-from pymongo.errors import PyMongoError
+from ..models.question import topics_to_text
+from ..services.audit_logger_service import get_audit_logger_service
+from ..services.parser_service import get_parser_service
+from ..services.pattern_service import get_pattern_service
 
-logger = logging.getLogger("uvicorn")
 router = APIRouter(prefix="/api/admin", tags=["admin"])
+MAX_UPLOAD = 6_000_000
 
 
-# Rate limiting state for import endpoints (10 requests/hour per admin)
-# Key: user_id, Value: list of timestamps
-_import_rate_limits: Dict[str, List[datetime]] = {}
+class Upload(BaseModel):
+    format: str = Field(pattern="^(csv|json)$")
+    content: str = Field(min_length=1, max_length=MAX_UPLOAD)
+    company: str = Field(default="", max_length=80)
+    timeframe: str = Field(default="", max_length=40)
+    source_name: str = Field(default="", max_length=120)
+    source_url: str = Field(default="", max_length=300)
+    license: str = Field(default="", max_length=200)
+    snapshot_date: str | None = None
+    partial: bool = False
 
 
-def check_import_rate_limit(user_id: str) -> bool:
-    """
-    Check if user has exceeded import rate limit (10 requests/hour).
-    
-    Returns True if allowed, False if rate limit exceeded.
-    """
-    now = datetime.utcnow()
-    hour_ago = now.replace(minute=0, second=0, microsecond=0)
-    
-    # Clean up old timestamps
-    if user_id in _import_rate_limits:
-        _import_rate_limits[user_id] = [
-            ts for ts in _import_rate_limits[user_id]
-            if ts > hour_ago
-        ]
-    else:
-        _import_rate_limits[user_id] = []
-    
-    # Check if limit exceeded
-    if len(_import_rate_limits[user_id]) >= 10:
-        return False
-    
-    # Add current timestamp
-    _import_rate_limits[user_id].append(now)
-    return True
+class FetchRequest(BaseModel):
+    company: str | None = Field(default=None, max_length=80)
 
 
-# Request/Response Models
-
-class ImportRequest(BaseModel):
-    """Request body for import endpoints"""
-    raw: str = Field(..., description="Raw GraphQL dump text")
-    list_name: str = Field(..., description="Name of the list being imported")
-    source: str = Field(default="leetcode_favorites", description="Source identifier")
+class PasteList(BaseModel):
+    raw: str = Field(max_length=2_200_000)
+    list_name: str = Field(default="Pasted list", max_length=100)
+    source: str = Field(default="leetcode_favorites", max_length=60)
 
 
-class CompanyImportRequest(BaseModel):
-    """Request body for company-specific GraphQL import"""
-    raw: str = Field(..., description="Raw GraphQL dump text")
-    company_id: str = Field(..., description="Company ID to associate questions with")
-    timeframe: str = Field(..., description="Timeframe (30_days, 60_days, 90_days, more_than_six_months, all_time)")
-    exclude_solved: bool = Field(default=False, description="Exclude questions with status SOLVED (default: False - includes all)")
-
-
-class PreviewResponse(BaseModel):
-    """Response for import preview"""
-    counts: Dict[str, int]
-    duplicates: List[str]
-    sample: List[Dict[str, Any]]
-    errors: List[Dict[str, Any]]
-
-
-class CommitResponse(BaseModel):
-    """Response for import commit"""
-    counts: Dict[str, int]
-    import_id: str
-    errors: List[Dict[str, Any]]
-
-
-class CompanyRefreshResponse(BaseModel):
-    """Response for company refresh"""
+class PasteCompany(BaseModel):
+    raw: str = Field(max_length=2_200_000)
     company_id: str
-    company_name: str
-    counts: Dict[str, int]
+    timeframe: str = Field(max_length=40)
+    exclude_solved: bool = False
 
 
-class PopulateAllResponse(BaseModel):
-    """Response for populate all companies"""
-    total_companies: int
-    completed: int
-    failed: int
-    results: List[Dict[str, Any]]  # List of {company_id, company_name, status, counts?, error?}
+class ProblemEdit(BaseModel):
+    difficulty: str | None = None
+    topics: list[dict[str, str]] | str | None = None
+    frequency: float | None = Field(default=None, ge=0, le=1_000_000)
+    acceptance_rate: float | None = Field(default=None, ge=0, le=100)
 
 
-class QuestionUpdateRequest(BaseModel):
-    """Request body for question update"""
-    difficulty: Optional[str] = None
-    topics: Optional[List[Dict[str, str]]] = None
-    frequency: Optional[int] = None
-    acceptance_rate: Optional[float] = None
+async def audit(db, admin, action: str, metadata: dict, request: Request) -> None:
+    await get_audit_logger_service(db).log_action(str(admin.id), admin.email, action, metadata, request)
 
 
-class QuestionsListResponse(BaseModel):
-    """Response for questions list"""
-    questions: List[Dict[str, Any]]
-    pagination: Dict[str, Any]
+def snapshot_public(s: dict) -> dict:
+    keys = ("status", "source_name", "source_url", "license", "snapshot_date", "row_count", "duplicate_count",
+            "error_count", "created_at", "activated_at", "rolled_back_at", "kind", "partial")
+    return {"id": str(s["_id"]), **{k: s.get(k) for k in keys}}
 
 
-class AuditLogsListResponse(BaseModel):
-    """Response for audit logs list"""
-    logs: List[Dict[str, Any]]
-    pagination: Dict[str, Any]
+async def _staged(db, admin, request, rows, errors, meta) -> dict:
+    snapshot = await imports.stage(db, rows, errors, meta, str(admin.id))
+    preview = await imports.preview(db, snapshot)
+    await audit(db, admin, "import_preview", {"import_id": str(snapshot["_id"]), **preview["counts"]}, request)
+    return {"import": snapshot_public(snapshot), **preview}
 
 
-# Helper function to extract IP and user agent
-def get_request_context(request: Request) -> Dict[str, Optional[str]]:
-    """Extract IP address and user agent from request"""
-    return {
-        "ip_address": request.client.host if request.client else None,
-        "user_agent": request.headers.get("user-agent")
-    }
+# ---- the catalog and its imports ----
+
+@router.get("/catalog/status")
+async def catalog_status(admin: AdminUser, db=Depends(get_database)):
+    return await imports.status(db)
 
 
-@router.post("/import/graphql-dump/preview", response_model=PreviewResponse)
-async def preview_graphql_import(
-    request: Request,
-    body: ImportRequest,
-    admin_user: AdminUser,
-    db: AsyncIOMotorDatabase = Depends(get_database),
-):
-    """
-    Preview GraphQL dump import without database changes.
-    
-    Parses, normalizes, and validates questions, then returns preview
-    with counts, sample questions, duplicates, and errors.
-    
-    Rate limited to 10 requests/hour per admin.
-    
-    Requirements: 14.1, 13.2
-    """
-    # Check rate limit
-    if not check_import_rate_limit(admin_user.id):
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Rate limit exceeded. Maximum 10 import requests per hour."
-        )
-    
-    # Initialize services
-    importer = ImporterService(db)
-    audit_logger = AuditLoggerService(db)
-    
-    try:
-        # Debug: Log input characteristics
-        
-        # Call preview_import
-        preview_result = await importer.preview_import(
-            raw_input=body.raw,
-            list_name=body.list_name,
-            source=body.source
-        )
-        
-        # Log audit event
-        await audit_logger.log_action(
-            actor_user_id=admin_user.id,
-            actor_email=admin_user.email,
-            action="import_preview",
-            metadata={
-                "list_name": body.list_name,
-                "source": body.source,
-                "counts": preview_result.counts
-            },
-            request=request
-        )
-        
-        return PreviewResponse(
-            counts=preview_result.counts,
-            duplicates=preview_result.duplicates,
-            sample=preview_result.sample,
-            errors=preview_result.errors
-        )
-    
-    except ValueError as e:
-        # Parsing error - convert to ParsingError for proper handling
-        error_msg = str(e)
-        
-        # Log error
-        await audit_logger.log_action(
-            actor_user_id=admin_user.id,
-            actor_email=admin_user.email,
-            action="import_preview_error",
-            metadata={
-                "list_name": body.list_name,
-                "source": body.source,
-                "error": "Parsing failed"
-            },
-            request=request
-        )
-        
-        # Raise ParsingError for proper error response
-        raise ParsingError(
-            message="Could not parse input",
-            hint=error_msg
-        )
-    
-    except PyMongoError as e:
-        # Database error
-        await audit_logger.log_action(
-            actor_user_id=admin_user.id,
-            actor_email=admin_user.email,
-            action="import_preview_error",
-            metadata={
-                "list_name": body.list_name,
-                "source": body.source,
-                "error": "Database error"
-            },
-            request=request
-        )
-        
-        raise DatabaseError("Database operation failed")
-    
-    except Exception as e:
-        # Unexpected error - log and re-raise
-        await audit_logger.log_action(
-            actor_user_id=admin_user.id,
-            actor_email=admin_user.email,
-            action="import_preview_error",
-            metadata={
-                "list_name": body.list_name,
-                "source": body.source,
-                "error": "Unexpected error"
-            },
-            request=request
-        )
-        
-        # Re-raise to be caught by generic exception handler
-        raise
+@router.get("/catalog/check-update")
+async def check_update(admin: AdminUser, db=Depends(get_database)):
+    head = await source.latest_commit()
+    active = await db["dataset_snapshots"].find_one({"status": "active", "source_url": {"$regex": re.escape(head["sha"])}})
+    return {**head, "already_imported": bool(active)}
 
 
-@router.post("/import/graphql-dump/commit", response_model=CommitResponse)
-async def commit_graphql_import(
-    request: Request,
-    body: ImportRequest,
-    admin_user: AdminUser,
-    db: AsyncIOMotorDatabase = Depends(get_database),
-):
-    """
-    Commit GraphQL dump import with database upserts.
-    
-    Parses, normalizes, validates, and upserts questions into database.
-    Creates import batch record and logs audit event.
-    
-    Rate limited to 10 requests/hour per admin.
-    
-    Requirements: 14.2, 13.3
-    """
-    # Check rate limit
-    if not check_import_rate_limit(admin_user.id):
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Rate limit exceeded. Maximum 10 import requests per hour."
-        )
-    
-    # Initialize services
-    importer = ImporterService(db)
-    audit_logger = AuditLoggerService(db)
-    
-    try:
-        # Call commit_import
-        commit_result = await importer.commit_import(
-            raw_input=body.raw,
-            list_name=body.list_name,
-            source=body.source,
-            actor_user_id=admin_user.id,
-            actor_email=admin_user.email
-        )
-        
-        # Log audit event
-        await audit_logger.log_action(
-            actor_user_id=admin_user.id,
-            actor_email=admin_user.email,
-            action="import_commit",
-            metadata={
-                "list_name": body.list_name,
-                "source": body.source,
-                "counts": commit_result.counts,
-                "import_id": commit_result.import_id
-            },
-            request=request
-        )
-        
-        return CommitResponse(
-            counts=commit_result.counts,
-            import_id=commit_result.import_id,
-            errors=commit_result.errors
-        )
-    
-    except ValueError as e:
-        # Parsing error - convert to ParsingError for proper handling
-        error_msg = str(e)
-        
-        # Log error
-        await audit_logger.log_action(
-            actor_user_id=admin_user.id,
-            actor_email=admin_user.email,
-            action="import_commit_error",
-            metadata={
-                "list_name": body.list_name,
-                "source": body.source,
-                "error": "Parsing failed"
-            },
-            request=request
-        )
-        
-        # Raise ParsingError for proper error response
-        raise ParsingError(
-            message="Could not parse input",
-            hint=error_msg
-        )
-    
-    except PyMongoError as e:
-        # Database error
-        await audit_logger.log_action(
-            actor_user_id=admin_user.id,
-            actor_email=admin_user.email,
-            action="import_commit_error",
-            metadata={
-                "list_name": body.list_name,
-                "source": body.source,
-                "error": "Database error"
-            },
-            request=request
-        )
-        
-        raise DatabaseError("Database operation failed")
-    
-    except Exception as e:
-        # Unexpected error - log and re-raise
-        await audit_logger.log_action(
-            actor_user_id=admin_user.id,
-            actor_email=admin_user.email,
-            action="import_commit_error",
-            metadata={
-                "list_name": body.list_name,
-                "source": body.source,
-                "error": "Unexpected error"
-            },
-            request=request
-        )
-        
-        # Re-raise to be caught by generic exception handler
-        raise
+@router.get("/catalog/imports")
+async def history(admin: AdminUser, db=Depends(get_database)):
+    rows = await db["dataset_snapshots"].find({}, {"errors": 0}).sort("created_at", -1).limit(50).to_list(length=50)
+    return {"imports": [snapshot_public(r) for r in rows]}
 
 
-@router.post("/import/graphql-dump/company-preview", response_model=PreviewResponse)
-async def preview_company_graphql_import(
-    request: Request,
-    body: CompanyImportRequest,
-    admin_user: AdminUser,
-    db: AsyncIOMotorDatabase = Depends(get_database),
-):
-    """
-    Preview company-specific GraphQL dump import without database changes.
-    
-    Similar to populate button but uses GraphQL data instead of CSV.
-    Includes ALL questions by default (SOLVED, TO_DO, ATTEMPTED).
-    Set exclude_solved=true to filter out SOLVED questions.
-    Associates questions with company_id and timeframe.
-    
-    Requirements: 14.1 (extended for company import)
-    """
-    # Check rate limit
-    if not check_import_rate_limit(admin_user.id):
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Rate limit exceeded. Maximum 10 import requests per hour."
-        )
-    
-    # Validate company exists
-    try:
-        company_obj_id = ObjectId(body.company_id)
-    except Exception:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid company_id"
-        )
-    
-    company = await db["companies"].find_one({"_id": company_obj_id})
-    if not company:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Company not found"
-        )
-    
-    # Validate timeframe
-    valid_timeframes = ["30_days", "60_days", "90_days", "more_than_six_months", "all_time"]
-    if body.timeframe not in valid_timeframes:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid timeframe. Must be one of: {', '.join(valid_timeframes)}"
-        )
-    
-    # Initialize services
-    importer = ImporterService(db)
-    audit_logger = AuditLoggerService(db)
-    
-    try:
-        # Debug: Log input characteristics
-        
-        # Call preview_import with company context
-        preview_result = await importer.preview_company_import(
-            raw_input=body.raw,
-            company_id=body.company_id,
-            timeframe=body.timeframe,
-            exclude_solved=body.exclude_solved
-        )
-        
-        # Log audit event
-        await audit_logger.log_action(
-            actor_user_id=admin_user.id,
-            actor_email=admin_user.email,
-            action="company_import_preview",
-            metadata={
-                "company_id": body.company_id,
-                "company_name": company.get("name"),
-                "timeframe": body.timeframe,
-                "exclude_solved": body.exclude_solved,
-                "counts": preview_result.counts
-            },
-            request=request
-        )
-        
-        return PreviewResponse(
-            counts=preview_result.counts,
-            duplicates=preview_result.duplicates,
-            sample=preview_result.sample,
-            errors=preview_result.errors
-        )
-    
-    except ValueError as e:
-        # Parsing error
-        error_msg = str(e)
-        
-        await audit_logger.log_action(
-            actor_user_id=admin_user.id,
-            actor_email=admin_user.email,
-            action="company_import_preview_error",
-            metadata={
-                "company_id": body.company_id,
-                "timeframe": body.timeframe,
-                "error": "Parsing failed"
-            },
-            request=request
-        )
-        
-        raise ParsingError(
-            message="Could not parse input",
-            hint=error_msg
-        )
-    
-    except PyMongoError as e:
-        await audit_logger.log_action(
-            actor_user_id=admin_user.id,
-            actor_email=admin_user.email,
-            action="company_import_preview_error",
-            metadata={
-                "company_id": body.company_id,
-                "timeframe": body.timeframe,
-                "error": "Database error"
-            },
-            request=request
-        )
-        
-        raise DatabaseError("Database operation failed")
-    
-    except Exception as e:
-        await audit_logger.log_action(
-            actor_user_id=admin_user.id,
-            actor_email=admin_user.email,
-            action="company_import_preview_error",
-            metadata={
-                "company_id": body.company_id,
-                "timeframe": body.timeframe,
-                "error": "Unexpected error"
-            },
-            request=request
-        )
-        
-        raise
+@router.post("/catalog/imports")
+async def upload(body: Upload, admin: AdminUser, request: Request, db=Depends(get_database)):
+    parser = parse.parse_csv if body.format == "csv" else parse.parse_json
+    rows, errors = parser(body.content, body.company, body.timeframe)
+    return await _staged(db, admin, request, rows, errors, {
+        "source_name": body.source_name, "source_url": body.source_url, "license": body.license,
+        "snapshot_date": body.snapshot_date, "partial": body.partial})
 
 
-@router.post("/import/graphql-dump/company-commit", response_model=CommitResponse)
-async def commit_company_graphql_import(
-    request: Request,
-    body: CompanyImportRequest,
-    admin_user: AdminUser,
-    db: AsyncIOMotorDatabase = Depends(get_database),
-):
-    """
-    Commit company-specific GraphQL dump import with database upserts.
-    
-    Similar to populate button but uses GraphQL data instead of CSV.
-    Includes ALL questions by default (SOLVED, TO_DO, ATTEMPTED).
-    Set exclude_solved=true to filter out SOLVED questions.
-    Associates questions with company_id and timeframe.
-    
-    Requirements: 14.2 (extended for company import)
-    """
-    # Check rate limit
-    if not check_import_rate_limit(admin_user.id):
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Rate limit exceeded. Maximum 10 import requests per hour."
-        )
-    
-    # Validate company exists
-    try:
-        company_obj_id = ObjectId(body.company_id)
-    except Exception:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid company_id"
-        )
-    
-    company = await db["companies"].find_one({"_id": company_obj_id})
-    if not company:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Company not found"
-        )
-    
-    # Validate timeframe
-    valid_timeframes = ["30_days", "60_days", "90_days", "more_than_six_months", "all_time"]
-    if body.timeframe not in valid_timeframes:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid timeframe. Must be one of: {', '.join(valid_timeframes)}"
-        )
-    
-    # Initialize services
-    importer = ImporterService(db)
-    audit_logger = AuditLoggerService(db)
-    
-    try:
-        # Call commit_import with company context
-        commit_result = await importer.commit_company_import(
-            raw_input=body.raw,
-            company_id=body.company_id,
-            timeframe=body.timeframe,
-            exclude_solved=body.exclude_solved,
-            actor_user_id=admin_user.id,
-            actor_email=admin_user.email
-        )
-        
-        # Log audit event
-        await audit_logger.log_action(
-            actor_user_id=admin_user.id,
-            actor_email=admin_user.email,
-            action="company_import_commit",
-            metadata={
-                "company_id": body.company_id,
-                "company_name": company.get("name"),
-                "timeframe": body.timeframe,
-                "exclude_solved": body.exclude_solved,
-                "counts": commit_result.counts,
-                "import_id": commit_result.import_id
-            },
-            request=request
-        )
-        
-        return CommitResponse(
-            counts=commit_result.counts,
-            import_id=commit_result.import_id,
-            errors=commit_result.errors
-        )
-    
-    except ValueError as e:
-        # Parsing error
-        error_msg = str(e)
-        
-        await audit_logger.log_action(
-            actor_user_id=admin_user.id,
-            actor_email=admin_user.email,
-            action="company_import_commit_error",
-            metadata={
-                "company_id": body.company_id,
-                "timeframe": body.timeframe,
-                "error": "Parsing failed"
-            },
-            request=request
-        )
-        
-        raise ParsingError(
-            message="Could not parse input",
-            hint=error_msg
-        )
-    
-    except PyMongoError as e:
-        await audit_logger.log_action(
-            actor_user_id=admin_user.id,
-            actor_email=admin_user.email,
-            action="company_import_commit_error",
-            metadata={
-                "company_id": body.company_id,
-                "timeframe": body.timeframe,
-                "error": "Database error"
-            },
-            request=request
-        )
-        
-        raise DatabaseError("Database operation failed")
-    
-    except Exception as e:
-        await audit_logger.log_action(
-            actor_user_id=admin_user.id,
-            actor_email=admin_user.email,
-            action="company_import_commit_error",
-            metadata={
-                "company_id": body.company_id,
-                "timeframe": body.timeframe,
-                "error": "Unexpected error"
-            },
-            request=request
-        )
-        
-        raise
+@router.post("/catalog/fetch-source")
+async def fetch_source(body: FetchRequest, admin: AdminUser, request: Request, db=Depends(get_database)):
+    head = await source.latest_commit()
+    rows, errors = source.rows_from_archive(await source.download(head["sha"]), body.company)
+    return await _staged(db, admin, request, rows, errors, {
+        "source_name": head["repo"], "source_url": f"https://github.com/{head['repo']}/tree/{head['sha']}",
+        "license": "No licence stated by the source", "snapshot_date": head["date"]})
 
 
-@router.post("/companies/{company_id}/refresh", response_model=CompanyRefreshResponse)
-async def refresh_company(
-    request: Request,
-    company_id: str,
-    admin_user: AdminUser,
-    db: AsyncIOMotorDatabase = Depends(get_database),
-):
-    """
-    Trigger CSV refresh for a company.
-    
-    Fetches latest data from GitHub CSV and updates questions.
-    Tracks counts of updated, inserted, and removed-marked questions.
-    
-    Requirements: 14.3, 13.5
-    """
-    try:
-        # Validate company exists
-        try:
-            company_obj_id = ObjectId(company_id)
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid company_id"
-            )
-        
-        company = await db["companies"].find_one({"_id": company_obj_id})
-        if not company:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Company not found"
-            )
-        
-        company_name = company.get("name", "Unknown")
-        
-        logger.info(f"Admin {admin_user.email} initiated refresh for company: {company_name} (ID: {company_id})")
-        
-        # Track counts before refresh
-        questions_before = await db["questions"].count_documents({"company_id": company_obj_id})
-        
-        # Call refresh function
-        await refresh_company_questions(company_id)
-        
-        # Track counts after refresh
-        questions_after = await db["questions"].count_documents({"company_id": company_obj_id})
-        removed_count = await db["questions"].count_documents({
-            "company_id": company_obj_id,
-            "metadata.removed_on": {"$exists": True}
-        })
-        
-        # Calculate counts (approximate)
-        inserted = max(0, questions_after - questions_before)
-        updated = questions_before - removed_count
-        
-        counts = {
-            "updated": updated,
-            "inserted": inserted,
-            "removed_marked": removed_count
-        }
-        
-        logger.info(f"Company refresh completed for {company_name}: {counts}")
-        
-        # Log audit event
-        audit_logger = AuditLoggerService(db)
-        await audit_logger.log_action(
-            actor_user_id=admin_user.id,
-            actor_email=admin_user.email,
-            action="company_refresh",
-            metadata={
-                "company_id": company_id,
-                "company_name": company_name,
-                "counts": counts
-            },
-            request=request
-        )
-        
-        return CompanyRefreshResponse(
-            company_id=company_id,
-            company_name=company_name,
-            counts=counts
-        )
-    
-    except HTTPException:
-        # Re-raise HTTP exceptions (validation errors)
-        raise
-    
-    except PyMongoError as e:
-        # Database error
-        raise DatabaseError("Database operation failed during company refresh")
-    
-    except Exception as e:
-        # Unexpected error
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to refresh company questions"
-        )
+@router.get("/catalog/imports/{import_id}")
+async def show_import(import_id: str, admin: AdminUser, db=Depends(get_database)):
+    snapshot = await db["dataset_snapshots"].find_one({"_id": oid(import_id)})
+    if not snapshot:
+        raise AppError(404, "Import not found")
+    detail = await imports.preview(db, snapshot) if snapshot["status"] == "pending" else {}
+    return {"import": snapshot_public(snapshot), "errors": snapshot.get("errors", [])[:100], **detail}
 
 
-@router.post("/companies/populate-all", response_model=PopulateAllResponse)
-async def populate_all_companies(
-    request: Request,
-    admin_user: AdminUser,
-    db: AsyncIOMotorDatabase = Depends(get_database),
-):
-    """
-    Refresh all companies sequentially.
-    
-    Goes through all companies one by one and triggers CSV refresh for each.
-    Returns progress information including which companies succeeded/failed.
-    
-    This is a long-running operation that may take several minutes.
-    """
-    try:
-        # Get all companies
-        companies_cursor = db["companies"].find({})
-        companies = await companies_cursor.to_list(length=None)
-        
-        if not companies:
-            return PopulateAllResponse(
-                total_companies=0,
-                completed=0,
-                failed=0,
-                results=[]
-            )
-        
-        total_companies = len(companies)
-        completed = 0
-        failed = 0
-        results = []
-        
-        # Process each company sequentially
-        for company in companies:
-            company_id = str(company["_id"])
-            company_name = company.get("name", "Unknown")
-            
+@router.post("/catalog/imports/{import_id}/{action}")
+async def decide(import_id: str, action: str, admin: AdminUser, request: Request, db=Depends(get_database)):
+    snapshot_id = oid(import_id)
+    if action == "activate":
+        snapshot = await imports.activate(db, snapshot_id, str(admin.id))
+    elif action == "rollback":
+        snapshot = await imports.rollback(db, snapshot_id, str(admin.id))
+    elif action == "reject":
+        await imports.reject(db, snapshot_id)
+        snapshot = await db["dataset_snapshots"].find_one({"_id": snapshot_id})
+    else:
+        raise AppError(404, "Unknown action")
+    await audit(db, admin, {"activate": "import_commit", "rollback": "import_rollback", "reject": "import_reject"}[action],
+                {"import_id": import_id}, request)
+    return {"import": snapshot_public(snapshot)}
+
+
+# ---- older routes, kept for the web app's admin screens ----
+
+def _paste_rows(raw: str, company: str, timeframe: str, exclude_solved: bool = False) -> tuple[list, list]:
+    """A response copied from LeetCode's own list pages, pasted by the admin."""
+    parsed = get_parser_service().parse(raw)
+    if not parsed.success:
+        raise AppError(400, f"{parsed.error}. {parsed.hint or ''}".strip(), code="parse")
+    rows, errors = [], []
+    for number, item in enumerate(parsed.questions or [], start=1):
+        if not isinstance(item, dict):
+            continue
+        if exclude_solved and str(item.get("status", "")).upper() == "SOLVED":
+            continue
+        record = {"title": item.get("title"), "titleslug": item.get("titleSlug"), "difficulty": item.get("difficulty"),
+                  "frequency": item.get("frequency"), "topics": item.get("topicTags") or ""}
+        if item.get("acRate") is not None:
+            record["acceptance rate"] = item["acRate"]
+        row = parse.row_from(record, errors, f"item {number}", company or "-", timeframe or "all_time")
+        if row:
+            row["company"] = company
+            rows.append(row)
+    return rows, errors
+
+
+async def _paste(db, admin, request, raw, company, timeframe, label, commit, exclude_solved=False) -> dict:
+    rows, errors = _paste_rows(raw, company, timeframe, exclude_solved)
+    meta = {"source_name": label, "license": "Pasted by an admin", "partial": True}
+    snapshot = await imports.stage(db, rows, errors, meta, str(admin.id))
+    preview = await imports.preview(db, snapshot) if snapshot["status"] == "pending" else {"counts": {}}
+    c = preview["counts"]
+    counts = {"total": snapshot["row_count"], "would_create": c.get("new_problems", 0) + max(0, c.get("added", 0) - c.get("new_problems", 0)),
+              "would_update": c.get("changed_problems", 0) + c.get("modified", 0), "would_skip": c.get("unchanged", 0),
+              "invalid": snapshot["error_count"]}
+    if commit:
+        await imports.activate(db, snapshot["_id"], str(admin.id))
+        counts = {"created": counts["would_create"], "updated": counts["would_update"], "skipped": counts["would_skip"],
+                  "invalid": counts["invalid"]}
+    await audit(db, admin, "import_commit" if commit else "import_preview", {"import_id": str(snapshot["_id"]), **counts}, request)
+    return {"counts": counts, "import_id": str(snapshot["_id"]), "duplicates": [], "sample": rows[:10],
+            "errors": errors[:50]}
+
+
+@router.post("/import/graphql-dump/{step}")
+async def paste_list(step: str, body: PasteList, admin: AdminUser, request: Request, db=Depends(get_database)):
+    if step not in ("preview", "commit"):
+        raise AppError(404, "Unknown action")
+    return await _paste(db, admin, request, body.raw, "", "all_time", body.list_name, step == "commit")
+
+
+@router.post("/import/graphql-dump/company-{step}")
+async def paste_company(step: str, body: PasteCompany, admin: AdminUser, request: Request, db=Depends(get_database)):
+    if step not in ("preview", "commit"):
+        raise AppError(404, "Unknown action")
+    if body.timeframe not in TIMEFRAMES:
+        raise AppError(400, "Unknown timeframe")
+    company = await store.require_company(db, body.company_id)
+    return await _paste(db, admin, request, body.raw, company["name"], body.timeframe,
+                        f"Pasted {company['name']} list", step == "commit", body.exclude_solved)
+
+
+@router.post("/companies/{company_id}/refresh")
+async def refresh_company(company_id: str, admin: AdminUser, request: Request, db=Depends(get_database)):
+    """Stages the company's latest lists. They go live when the import is approved."""
+    company = await store.require_company(db, company_id)
+    out = await fetch_source(FetchRequest(company=company["name"]), admin, request, db)
+    return {"company_id": str(company["_id"]), "company_name": company["name"], "import": out["import"],
+            "counts": out["counts"], "needs_approval": out["import"]["status"] == "pending"}
+
+
+@router.post("/companies/populate-all")
+async def populate_all(admin: AdminUser, request: Request, db=Depends(get_database)):
+    """Stages every company from the source in one import, for approval."""
+    out = await fetch_source(FetchRequest(), admin, request, db)
+    total = await db["companies"].count_documents({})
+    return {"total_companies": total, "completed": 0, "failed": 0, "results": [], "import": out["import"],
+            "counts": out["counts"], "needs_approval": out["import"]["status"] == "pending"}
+
+
+# ---- corrections ----
+
+def _problem_row(problem: dict, links: list) -> dict:
+    # Frequency belongs to one company's list, so it is only editable when there is just one.
+    single = links[0] if len(links) == 1 else {}
+    rate = next((a.get("acceptance_rate") for a in links if a.get("acceptance_rate") is not None), None)
+    return {**store.row_of(problem), "frequency": single.get("frequency"), "acceptance_rate": rate,
+            "companies": len({a["company_id"] for a in links}), "admin_edited": problem.get("admin_edited") or []}
+
+
+@router.get("/questions")
+async def list_problems(admin: AdminUser, q: str | None = Query(None, max_length=100), difficulty: str | None = None,
+                        paidOnly: str | None = None, status: str | None = None, source_name: str | None = Query(None, alias="source"),
+                        page: int = Query(1, ge=1), limit: int = Query(50, ge=1, le=100), db=Depends(get_database)):
+    query: dict = {}
+    if q:
+        pattern = {"$regex": re.escape(q), "$options": "i"}
+        query["$or"] = [{"title": pattern}, {"slug": pattern}, {"link": pattern}]
+    if difficulty:
+        query["difficulty"] = difficulty.upper()
+    if source_name:
+        query["source"] = source_name
+    if status in ("removed", "active"):
+        query["removed"] = status == "removed"
+    total = await db["problems"].count_documents(query)
+    rows = await db["problems"].find(query, {"statement_html": 0, "code_snippets": 0}).sort("title", 1) \
+        .skip((page - 1) * limit).limit(limit).to_list(length=limit)
+    links: dict = {}
+    async for a in db["associations"].find({"problem_id": {"$in": [r["_id"] for r in rows]}, "active": True}):
+        links.setdefault(a["problem_id"], []).append(a)
+    return {"questions": [_problem_row(r, links.get(r["_id"], [])) for r in rows],
+            "pagination": {"page": page, "limit": limit, "total": total, "pages": (total + limit - 1) // limit}}
+
+
+@router.patch("/questions/{problem_ref}")
+async def edit_problem(problem_ref: str, body: ProblemEdit, admin: AdminUser, request: Request, db=Depends(get_database)):
+    problem = await store.require_problem(db, problem_ref)
+    links = [a async for a in db["associations"].find({"problem_id": problem["_id"], "active": True})]
+    changes, edited = {}, set(problem.get("admin_edited") or [])
+    if body.difficulty is not None:
+        difficulty = body.difficulty.upper()
+        if difficulty not in DIFFICULTIES:
+            raise AppError(422, "Difficulty must be easy, medium or hard")
+        if difficulty != problem.get("difficulty"):
+            changes["difficulty"] = difficulty
+            edited.add("difficulty")
+    if body.topics is not None:
+        topics = topics_to_text(body.topics)[:500]
+        if topics != topics_to_text(problem.get("topics")):
+            changes.update(topics=topics, patterns=get_pattern_service().derive_patterns(topics))
+            edited.add("topics")
+    link_changes = {}
+    if body.acceptance_rate is not None:
+        link_changes["acceptance_rate"] = as_percent(body.acceptance_rate)
+    if body.frequency is not None and len(links) == 1:
+        link_changes["frequency"] = body.frequency
+    if not changes and not link_changes:
+        return {"success": True, "question": _problem_row(problem, links)}
+    await db["problems"].update_one({"_id": problem["_id"]}, {"$set": {**changes, "admin_edited": sorted(edited), "updated_at": utcnow()}})
+    if link_changes:
+        await db["associations"].update_many({"problem_id": problem["_id"]}, {"$set": {**link_changes, "updated_at": utcnow()}})
+    await audit(db, admin, "question_edit", {"problem_id": str(problem["_id"]), "fields": sorted({*changes, *link_changes})}, request)
+    fresh = await db["problems"].find_one({"_id": problem["_id"]})
+    links = [a async for a in db["associations"].find({"problem_id": problem["_id"], "active": True})]
+    return {"success": True, "question": _problem_row(fresh, links)}
+
+
+@router.post("/questions/{problem_ref}/mark-removed")
+async def mark_removed(problem_ref: str, admin: AdminUser, request: Request, db=Depends(get_database)):
+    return await _set_removed(db, admin, request, problem_ref, True)
+
+
+@router.post("/questions/{problem_ref}/unremove")
+async def unremove(problem_ref: str, admin: AdminUser, request: Request, db=Depends(get_database)):
+    return await _set_removed(db, admin, request, problem_ref, False)
+
+
+async def _set_removed(db, admin, request, ref: str, removed: bool) -> dict:
+    problem = await store.require_problem(db, ref)
+    await db["problems"].update_one({"_id": problem["_id"]}, {
+        "$set": {"removed": removed, "updated_at": utcnow()}, "$addToSet": {"admin_edited": "removed"}})
+    await audit(db, admin, "question_removed" if removed else "question_restored", {"problem_id": str(problem["_id"])}, request)
+    return {"success": True, "removed": removed}
+
+
+@router.post("/migrate/slugs")
+async def fill_slugs(admin: AdminUser, request: Request, db=Depends(get_database)):
+    updated = 0
+    async for company in db["companies"].find({"slug": {"$in": [None, ""]}}):
+        await db["companies"].update_one({"_id": company["_id"]}, {"$set": {"slug": company_slug(company.get("name", ""))}})
+        updated += 1
+    await audit(db, admin, "slug_migration", {"companies_updated": updated}, request)
+    return {"success": True, "message": "Addresses added", "companies_updated": updated, "questions_updated": 0,
+            "companies_skipped": 0, "questions_skipped": 0, "errors": []}
+
+
+@router.get("/audit-logs")
+async def audit_logs(admin: AdminUser, action: str | None = Query(None, max_length=60), actor: str | None = Query(None, max_length=120),
+                     start_date: str | None = None, end_date: str | None = None, page: int = Query(1, ge=1),
+                     limit: int = Query(50, ge=1, le=100), db=Depends(get_database)):
+    from datetime import datetime
+
+    query: dict = {}
+    if action:
+        query["action"] = action
+    if actor:
+        query["$or"] = [{"actor_user_id": actor}, {"actor_email": {"$regex": re.escape(actor), "$options": "i"}}]
+    for name, value, op in (("start_date", start_date, "$gte"), ("end_date", end_date, "$lte")):
+        if value:
             try:
-                # Track counts before refresh
-                questions_before = await db["questions"].count_documents({"company_id": company["_id"]})
-                
-                # Call refresh function
-                await refresh_company_questions(company_id)
-                
-                # Track counts after refresh
-                questions_after = await db["questions"].count_documents({"company_id": company["_id"]})
-                removed_count = await db["questions"].count_documents({
-                    "company_id": company["_id"],
-                    "metadata.removed_on": {"$exists": True}
-                })
-                
-                # Calculate counts (approximate)
-                inserted = max(0, questions_after - questions_before)
-                updated = questions_before - removed_count
-                
-                counts = {
-                    "updated": updated,
-                    "inserted": inserted,
-                    "removed_marked": removed_count
-                }
-                
-                results.append({
-                    "company_id": company_id,
-                    "company_name": company_name,
-                    "status": "success",
-                    "counts": counts
-                })
-                completed += 1
-                
-            except Exception as e:
-                # Log error but continue with next company
-                error_msg = str(e)
-                results.append({
-                    "company_id": company_id,
-                    "company_name": company_name,
-                    "status": "failed",
-                    "error": error_msg
-                })
-                failed += 1
-        
-        # Log audit event
-        audit_logger = AuditLoggerService(db)
-        await audit_logger.log_action(
-            actor_user_id=admin_user.id,
-            actor_email=admin_user.email,
-            action="populate_all_companies",
-            metadata={
-                "total_companies": total_companies,
-                "completed": completed,
-                "failed": failed
-            },
-            request=request
-        )
-        
-        return PopulateAllResponse(
-            total_companies=total_companies,
-            completed=completed,
-            failed=failed,
-            results=results
-        )
-    
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to populate all companies: {str(e)}"
-        )
-
-
-@router.get("/questions", response_model=QuestionsListResponse)
-async def list_questions(
-    admin_user: AdminUser,
-    q: Optional[str] = Query(None, description="Search by title/titleSlug/frontendId/link"),
-    difficulty: Optional[str] = Query(None, description="Filter by difficulty"),
-    paidOnly: Optional[bool] = Query(None, description="Filter by paid status"),
-    status: Optional[str] = Query(None, description="Filter by status"),
-    source: Optional[str] = Query(None, description="Filter by source"),
-    page: int = Query(1, ge=1, description="Page number"),
-    limit: int = Query(50, ge=1, le=100, description="Items per page"),
-    db: AsyncIOMotorDatabase = Depends(get_database),
-):
-    """
-    Search and filter questions with pagination.
-    
-    Supports search by title, titleSlug, questionFrontendId, and link.
-    Supports filters by difficulty, paidOnly, status, and source.
-    
-    Requirements: 14.4
-    """
-    try:
-        # Build query
-        query: Dict[str, Any] = {}
-        
-        # Search query
-        if q:
-            query["$or"] = [
-                {"title": {"$regex": q, "$options": "i"}},
-                {"titleSlug": {"$regex": q, "$options": "i"}},
-                {"questionFrontendId": {"$regex": q, "$options": "i"}},
-                {"link": {"$regex": q, "$options": "i"}}
-            ]
-        
-        # Filters
-        if difficulty:
-            query["difficulty"] = difficulty.upper()
-        
-        if paidOnly is not None:
-            query["paidOnly"] = paidOnly
-        
-        if status:
-            query["status"] = status.upper()
-        
-        if source:
-            query["source"] = source
-        
-        # Get total count
-        total = await db["questions"].count_documents(query)
-        
-        # Calculate pagination
-        skip = (page - 1) * limit
-        pages = (total + limit - 1) // limit
-        
-        # Fetch questions
-        cursor = db["questions"].find(query).sort("updated_at", -1).skip(skip).limit(limit)
-        questions = []
-        
-        async for doc in cursor:
-            # Convert ObjectIds to strings
-            doc["id"] = str(doc["_id"])
-            doc.pop("_id", None)
-            if "company_id" in doc and doc["company_id"]:
-                doc["company_id"] = str(doc["company_id"])
-            questions.append(doc)
-        
-        return QuestionsListResponse(
-            questions=questions,
-            pagination={
-                "page": page,
-                "limit": limit,
-                "total": total,
-                "pages": pages
-            }
-        )
-    
-    except PyMongoError as e:
-        # Database error
-        raise DatabaseError("Failed to retrieve questions")
-    
-    except Exception as e:
-        # Unexpected error
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to list questions"
-        )
-
-
-@router.patch("/questions/{question_id}")
-async def update_question(
-    request: Request,
-    question_id: str,
-    body: QuestionUpdateRequest,
-    admin_user: AdminUser,
-    db: AsyncIOMotorDatabase = Depends(get_database),
-):
-    """
-    Update question fields.
-    
-    Allows updating difficulty, topics, frequency, and acceptance_rate.
-    Logs audit event with changes.
-    
-    Requirements: 14.5, 13.4
-    """
-    try:
-        # Validate question exists
-        try:
-            question_obj_id = ObjectId(question_id)
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid question_id"
-            )
-        
-        question = await db["questions"].find_one({"_id": question_obj_id})
-        if not question:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Question not found"
-            )
-        
-        # Build update document
-        update_doc: Dict[str, Any] = {"updated_at": datetime.utcnow()}
-        changes: Dict[str, Any] = {}
-        
-        if body.difficulty is not None:
-            update_doc["difficulty"] = body.difficulty.upper()
-            changes["difficulty"] = body.difficulty.upper()
-        
-        if body.topics is not None:
-            update_doc["topics"] = topics_to_text(body.topics)
-            changes["topics"] = update_doc["topics"]
-        
-        if body.frequency is not None:
-            update_doc["frequency"] = body.frequency
-            changes["frequency"] = body.frequency
-        
-        if body.acceptance_rate is not None:
-            update_doc["acceptance_rate"] = body.acceptance_rate
-            changes["acceptance_rate"] = body.acceptance_rate
-        
-        # Update question
-        await db["questions"].update_one(
-            {"_id": question_obj_id},
-            {"$set": update_doc}
-        )
-        
-        # Log audit event
-        audit_logger = AuditLoggerService(db)
-        await audit_logger.log_action(
-            actor_user_id=admin_user.id,
-            actor_email=admin_user.email,
-            action="question_edit",
-            metadata={
-                "question_id": question_id,
-                "question_title": question.get("title"),
-                "changes": changes
-            },
-            request=request
-        )
-        
-        # Return updated question
-        updated_question = await db["questions"].find_one({"_id": question_obj_id})
-        updated_question["id"] = str(updated_question["_id"])
-        updated_question.pop("_id", None)
-        if "company_id" in updated_question and updated_question["company_id"]:
-            updated_question["company_id"] = str(updated_question["company_id"])
-        
-        return updated_question
-    
-    except HTTPException:
-        # Re-raise HTTP exceptions (validation errors)
-        raise
-    
-    except PyMongoError as e:
-        # Database error
-        raise DatabaseError("Failed to update question")
-    
-    except Exception as e:
-        # Unexpected error
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to update question"
-        )
-
-
-@router.post("/questions/{question_id}/mark-removed")
-async def mark_question_removed(
-    request: Request,
-    question_id: str,
-    admin_user: AdminUser,
-    db: AsyncIOMotorDatabase = Depends(get_database),
-):
-    """
-    Mark question as removed.
-    
-    Sets metadata.removed_on to current date.
-    Logs audit event.
-    
-    Requirements: 14.6, 13.4
-    """
-    try:
-        # Validate question exists
-        try:
-            question_obj_id = ObjectId(question_id)
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid question_id"
-            )
-        
-        question = await db["questions"].find_one({"_id": question_obj_id})
-        if not question:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Question not found"
-            )
-        
-        # Update metadata
-        metadata = question.get("metadata", {})
-        metadata["removed_on"] = date.today().isoformat()
-        
-        await db["questions"].update_one(
-            {"_id": question_obj_id},
-            {"$set": {"metadata": metadata, "updated_at": datetime.utcnow()}}
-        )
-        
-        # Log audit event
-        audit_logger = AuditLoggerService(db)
-        await audit_logger.log_action(
-            actor_user_id=admin_user.id,
-            actor_email=admin_user.email,
-            action="question_mark_removed",
-            metadata={
-                "question_id": question_id,
-                "question_title": question.get("title")
-            },
-            request=request
-        )
-        
-        # Return updated question
-        updated_question = await db["questions"].find_one({"_id": question_obj_id})
-        updated_question["id"] = str(updated_question["_id"])
-        updated_question.pop("_id", None)
-        if "company_id" in updated_question and updated_question["company_id"]:
-            updated_question["company_id"] = str(updated_question["company_id"])
-        
-        return updated_question
-    
-    except HTTPException:
-        # Re-raise HTTP exceptions (validation errors)
-        raise
-    
-    except PyMongoError as e:
-        # Database error
-        raise DatabaseError("Failed to mark question as removed")
-    
-    except Exception as e:
-        # Unexpected error
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to mark question as removed"
-        )
-
-
-@router.post("/questions/{question_id}/unremove")
-async def unremove_question(
-    request: Request,
-    question_id: str,
-    admin_user: AdminUser,
-    db: AsyncIOMotorDatabase = Depends(get_database),
-):
-    """
-    Unmark question as removed.
-    
-    Removes metadata.removed_on field.
-    Logs audit event.
-    
-    Requirements: 14.7, 13.4
-    """
-    try:
-        # Validate question exists
-        try:
-            question_obj_id = ObjectId(question_id)
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid question_id"
-            )
-        
-        question = await db["questions"].find_one({"_id": question_obj_id})
-        if not question:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Question not found"
-            )
-        
-        # Update metadata
-        metadata = question.get("metadata", {})
-        metadata.pop("removed_on", None)
-        
-        await db["questions"].update_one(
-            {"_id": question_obj_id},
-            {"$set": {"metadata": metadata, "updated_at": datetime.utcnow()}}
-        )
-        
-        # Log audit event
-        audit_logger = AuditLoggerService(db)
-        await audit_logger.log_action(
-            actor_user_id=admin_user.id,
-            actor_email=admin_user.email,
-            action="question_unremove",
-            metadata={
-                "question_id": question_id,
-                "question_title": question.get("title")
-            },
-            request=request
-        )
-        
-        # Return updated question
-        updated_question = await db["questions"].find_one({"_id": question_obj_id})
-        updated_question["id"] = str(updated_question["_id"])
-        updated_question.pop("_id", None)
-        if "company_id" in updated_question and updated_question["company_id"]:
-            updated_question["company_id"] = str(updated_question["company_id"])
-        
-        return updated_question
-    
-    except HTTPException:
-        # Re-raise HTTP exceptions (validation errors)
-        raise
-    
-    except PyMongoError as e:
-        # Database error
-        raise DatabaseError("Failed to unremove question")
-    
-    except Exception as e:
-        # Unexpected error
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to unremove question"
-        )
-
-
-@router.get("/audit-logs", response_model=AuditLogsListResponse)
-async def list_audit_logs(
-    admin_user: AdminUser,
-    action: Optional[str] = Query(None, description="Filter by action type"),
-    actor: Optional[str] = Query(None, description="Filter by actor (user_id or email)"),
-    start_date: Optional[str] = Query(None, description="Filter by start date (ISO format)"),
-    end_date: Optional[str] = Query(None, description="Filter by end date (ISO format)"),
-    page: int = Query(1, ge=1, description="Page number"),
-    limit: int = Query(50, ge=1, le=100, description="Items per page"),
-    db: AsyncIOMotorDatabase = Depends(get_database),
-):
-    """
-    List audit logs with filtering and pagination.
-    
-    Supports filters by action type, actor, and date range.
-    Returns paginated results sorted by timestamp (newest first).
-    
-    Requirements: 14.8
-    """
-    try:
-        # Build query
-        query: Dict[str, Any] = {}
-        
-        if action:
-            query["action"] = action
-        
-        if actor:
-            # Search by user_id or email
-            query["$or"] = [
-                {"actor_user_id": actor},
-                *([{"actor_user_id": ObjectId(actor)}] if ObjectId.is_valid(actor) else []),
-                {"actor_email": {"$regex": re.escape(actor), "$options": "i"}}
-            ]
-        
-        if start_date:
-            try:
-                start_dt = datetime.fromisoformat(start_date.replace("Z", "+00:00"))
-                query["timestamp"] = {"$gte": start_dt}
+                query.setdefault("timestamp", {})[op] = aware(datetime.fromisoformat(value.replace("Z", "+00:00")))
             except ValueError:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Invalid start_date format. Use ISO format."
-                )
-        
-        if end_date:
-            try:
-                end_dt = datetime.fromisoformat(end_date.replace("Z", "+00:00"))
-                if "timestamp" in query:
-                    query["timestamp"]["$lte"] = end_dt
-                else:
-                    query["timestamp"] = {"$lte": end_dt}
-            except ValueError:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Invalid end_date format. Use ISO format."
-                )
-        
-        # Get total count
-        total = await db["admin_audit_logs"].count_documents(query)
-        
-        # Calculate pagination
-        skip = (page - 1) * limit
-        pages = (total + limit - 1) // limit
-        
-        # Fetch logs
-        cursor = db["admin_audit_logs"].find(query).sort("timestamp", -1).skip(skip).limit(limit)
-        logs = []
-        
-        async for doc in cursor:
-            # Convert ObjectIds to strings
-            doc["id"] = str(doc.pop("_id"))
-            logs.append(jsonable_encoder(doc, custom_encoder={ObjectId: str}))
-        
-        return AuditLogsListResponse(
-            logs=logs,
-            pagination={
-                "page": page,
-                "limit": limit,
-                "total": total,
-                "pages": pages
-            }
-        )
-    
-    except HTTPException:
-        # Re-raise HTTP exceptions (validation errors)
-        raise
-    
-    except PyMongoError as e:
-        # Database error
-        raise DatabaseError("Failed to retrieve audit logs")
-    
-    except Exception as e:
-        # Unexpected error
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to list audit logs"
-        )
-
-
-
-# Slug Migration Endpoints
-
-class SlugMigrationResponse(BaseModel):
-    """Response for slug migration operations"""
-    success: bool
-    message: str
-    companies_updated: int = 0
-    questions_updated: int = 0
-    companies_skipped: int = 0
-    questions_skipped: int = 0
-    errors: List[str] = []
-
-
-@router.post("/migrate/slugs", response_model=SlugMigrationResponse)
-async def migrate_slugs(
-    request: Request,
-    admin_user: AdminUser,
-    db: AsyncIOMotorDatabase = Depends(get_database),
-):
-    """
-    Migrate all companies and questions to add slugs.
-    
-    This endpoint:
-    - Adds slug field to companies that don't have one
-    - Adds titleSlug field to questions that don't have one
-    - Skips items that already have slugs
-    - Returns counts of updated and skipped items
-    
-    Requires admin authentication.
-    """
-    import re
-    
-    def slugify_company(name: str) -> str:
-        """Convert company name to URL-friendly slug"""
-        return name.lower().replace(" ", "-").replace(".", "").replace(",", "")
-    
-    def slugify_question(title: str) -> str:
-        """Convert question title to URL-friendly slug"""
-        slug = re.sub(r'[^\w\s-]', '', title.lower())
-        slug = re.sub(r'[-\s]+', '-', slug)
-        return slug.strip('-')
-    
-    companies_updated = 0
-    companies_skipped = 0
-    questions_updated = 0
-    questions_skipped = 0
-    errors = []
-    
-    try:
-        # Migrate companies
-        companies = await db["companies"].find({}).to_list(length=None)
-        
-        for company in companies:
-            company_id = company.get("_id")
-            name = company.get("name")
-            existing_slug = company.get("slug")
-            
-            if existing_slug:
-                companies_skipped += 1
-                continue
-            
-            if not name:
-                errors.append(f"Company {company_id}: Missing name")
-                companies_skipped += 1
-                continue
-            
-            # Generate slug
-            slug = slugify_company(name)
-            
-            # Update company
-            result = await db["companies"].update_one(
-                {"_id": company_id},
-                {"$set": {"slug": slug}}
-            )
-            
-            if result.modified_count > 0:
-                companies_updated += 1
-            else:
-                errors.append(f"Company {name}: Failed to update")
-        
-        # Migrate questions
-        questions = await db["questions"].find({}).to_list(length=None)
-        
-        for question in questions:
-            question_id = question.get("_id")
-            title = question.get("title")
-            existing_slug = question.get("titleSlug")
-            
-            if existing_slug:
-                questions_skipped += 1
-                continue
-            
-            if not title:
-                errors.append(f"Question {question_id}: Missing title")
-                questions_skipped += 1
-                continue
-            
-            # Generate slug
-            slug = slugify_question(title)
-            
-            # Update question
-            result = await db["questions"].update_one(
-                {"_id": question_id},
-                {"$set": {"titleSlug": slug}}
-            )
-            
-            if result.modified_count > 0:
-                questions_updated += 1
-            else:
-                errors.append(f"Question {title}: Failed to update")
-        
-        # Log the migration
-        audit_logger = AuditLoggerService(db)
-        await audit_logger.log_action(
-            action="slug_migration",
-            actor_user_id=admin_user.id,
-            actor_email=admin_user.email,
-            metadata={
-                "companies_updated": companies_updated,
-                "companies_skipped": companies_skipped,
-                "questions_updated": questions_updated,
-                "questions_skipped": questions_skipped,
-                "errors_count": len(errors)
-            },
-            request=request
-        )
-        
-        return SlugMigrationResponse(
-            success=True,
-            message=f"Migration complete. Updated {companies_updated} companies and {questions_updated} questions.",
-            companies_updated=companies_updated,
-            questions_updated=questions_updated,
-            companies_skipped=companies_skipped,
-            questions_skipped=questions_skipped,
-            errors=errors[:10]  # Limit to first 10 errors
-        )
-        
-    except Exception as e:
-        # Log the error
-        audit_logger = AuditLoggerService(db)
-        await audit_logger.log_action(
-            action="slug_migration_error",
-            actor_user_id=admin_user.id,
-            actor_email=admin_user.email,
-            metadata={"error": str(e)},
-            request=request
-        )
-        
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Migration failed: {str(e)}"
-        )
+                raise AppError(400, f"Invalid {name} format. Use ISO format.")
+    total = await db["admin_audit_logs"].count_documents(query)
+    logs = []
+    async for doc in db["admin_audit_logs"].find(query).sort("timestamp", -1).skip((page - 1) * limit).limit(limit):
+        doc["id"] = str(doc.pop("_id"))
+        logs.append({k: str(v) if isinstance(v, ObjectId) else v for k, v in doc.items()})
+    return {"logs": logs, "pagination": {"page": page, "limit": limit, "total": total, "pages": (total + limit - 1) // limit}}

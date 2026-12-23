@@ -1,0 +1,13 @@
+#!/bin/sh
+# Enable once per clone:  git config core.hooksPath .githooks
+blocked=$(git diff --cached --name-only --diff-filter=AM | grep -Ei '\.(backup|bak|dump|bson|sql|sql\.gz|sqlite3?|archive|pem|p12)$|(^|/)db_cluster|(^|/)\.env($|\.)' | grep -v '\.env\.example$')
+if [ -n "$blocked" ]; then
+  echo "Refusing to commit what looks like a database export or secret file:" >&2
+  echo "$blocked" >&2
+  exit 1
+fi
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks git --staged --no-banner --redact . || exit 1
+else
+  echo "gitleaks is not installed, so staged changes were not scanned for secrets." >&2
+fi

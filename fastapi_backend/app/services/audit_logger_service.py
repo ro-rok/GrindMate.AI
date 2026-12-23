@@ -12,6 +12,8 @@ from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from fastapi import Request
 
+from ..core.security import client_ip
+
 from .sanitizer_service import SanitizerService, get_sanitizer_service
 
 
@@ -81,31 +83,8 @@ class AuditLoggerService:
         return result.inserted_id
     
     def _extract_ip_address(self, request: Request) -> Optional[str]:
-        """
-        Extract IP address from request, handling proxies.
-        
-        Args:
-            request: FastAPI request object
-            
-        Returns:
-            IP address string or None
-        """
-        # Check X-Forwarded-For header first (for proxies/load balancers)
-        forwarded_for = request.headers.get("x-forwarded-for")
-        if forwarded_for:
-            # X-Forwarded-For can contain multiple IPs, take the first one
-            return forwarded_for.split(",")[0].strip()
-        
-        # Check X-Real-IP header
-        real_ip = request.headers.get("x-real-ip")
-        if real_ip:
-            return real_ip.strip()
-        
-        # Fall back to client host
-        if request.client:
-            return request.client.host
-        
-        return None
+        return client_ip(request)
+
 
 
 # Singleton instance
