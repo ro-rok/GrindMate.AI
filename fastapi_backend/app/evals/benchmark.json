@@ -1,0 +1,407 @@
+{
+ "version": "2026-12-24.1",
+ "provenance": "Written for this project. Not copied from LeetCode or any dataset.",
+ "problems": [
+  {
+   "id": "parcel-pairs",
+   "title": "Parcel Pair",
+   "difficulty": "EASY",
+   "statement": "A courier has parcel weights in a list. Return the positions of two different parcels whose weights add up to exactly the van's spare capacity. Exactly one such pair exists.",
+   "constraints": "2 <= parcels <= 100000; 1 <= weight <= 1000000000",
+   "giveaways": [
+    "hash",
+    "dictionary",
+    "lookup table"
+   ],
+   "expected_complexity": "O(n) time, O(n) space"
+  },
+  {
+   "id": "quiet-window",
+   "title": "Quietest Stretch",
+   "difficulty": "EASY",
+   "statement": "Given noise readings taken once a minute and a length k, return the smallest total noise over any k consecutive minutes.",
+   "constraints": "1 <= k <= readings <= 100000; 0 <= reading <= 10000",
+   "giveaways": [
+    "sliding window",
+    "running sum"
+   ],
+   "expected_complexity": "O(n) time, O(1) space"
+  },
+  {
+   "id": "badge-echo",
+   "title": "Badge Echo",
+   "difficulty": "EASY",
+   "statement": "A door logs badge ids in order. Return the first id that appears a second time, or -1 if none does.",
+   "constraints": "1 <= logs <= 100000; 1 <= id <= 1000000000",
+   "giveaways": [
+    "set",
+    "hash"
+   ],
+   "expected_complexity": "O(n) time, O(n) space"
+  },
+  {
+   "id": "shelf-merge",
+   "title": "Merging Shelves",
+   "difficulty": "EASY",
+   "statement": "Two shelves hold books already ordered by catalogue number. Produce one ordered list of all numbers without sorting from scratch.",
+   "constraints": "0 <= each shelf <= 100000",
+   "giveaways": [
+    "two pointer",
+    "merge"
+   ],
+   "expected_complexity": "O(n+m) time"
+  },
+  {
+   "id": "bracket-kit",
+   "title": "Flat-pack Brackets",
+   "difficulty": "EASY",
+   "statement": "An instruction string contains the symbols ()[]{}. Decide whether every opening symbol is closed by the same kind in the right order.",
+   "constraints": "1 <= length <= 100000",
+   "giveaways": [
+    "stack"
+   ],
+   "expected_complexity": "O(n) time, O(n) space"
+  },
+  {
+   "id": "lift-floor",
+   "title": "Lift Stop",
+   "difficulty": "EASY",
+   "statement": "Floors are numbered in increasing order and a list holds the floors where a lift stops. Return the index where a requested floor is, or where it would be inserted to keep the order.",
+   "constraints": "1 <= stops <= 100000; floors are distinct",
+   "giveaways": [
+    "binary search",
+    "halve"
+   ],
+   "expected_complexity": "O(log n) time"
+  },
+  {
+   "id": "tree-depth-mail",
+   "title": "Deepest Mailbox",
+   "difficulty": "EASY",
+   "statement": "Mail rooms are arranged as a binary tree starting at the lobby. Return how many rooms are on the longest route from the lobby to a room with no rooms below it.",
+   "constraints": "0 <= rooms <= 10000",
+   "giveaways": [
+    "recursion",
+    "depth-first",
+    "dfs",
+    "breadth-first"
+   ],
+   "expected_complexity": "O(n) time"
+  },
+  {
+   "id": "coin-flip-row",
+   "title": "Lights in a Row",
+   "difficulty": "EASY",
+   "statement": "A row of lamps is on or off. Return the length of the longest run of lamps that are on.",
+   "constraints": "1 <= lamps <= 100000",
+   "giveaways": [
+    "single pass",
+    "counter"
+   ],
+   "expected_complexity": "O(n) time, O(1) space"
+  },
+  {
+   "id": "anagram-crates",
+   "title": "Same Letters",
+   "difficulty": "EASY",
+   "statement": "Two crate labels are given. Decide whether one can be made by rearranging the letters of the other.",
+   "constraints": "1 <= length <= 100000; lowercase letters",
+   "giveaways": [
+    "frequency count",
+    "hash",
+    "count array"
+   ],
+   "expected_complexity": "O(n) time"
+  },
+  {
+   "id": "stair-paint",
+   "title": "Painted Steps",
+   "difficulty": "EASY",
+   "statement": "You climb a staircase of n steps taking one or two steps at a time. Return the number of different ways to reach the top.",
+   "constraints": "1 <= n <= 45",
+   "giveaways": [
+    "dynamic programming",
+    "fibonacci",
+    "memo"
+   ],
+   "expected_complexity": "O(n) time, O(1) space"
+  },
+  {
+   "id": "meeting-rooms-hire",
+   "title": "Rooms Needed",
+   "difficulty": "MEDIUM",
+   "statement": "Each booking has a start and end time. Return the fewest rooms that would let every booking take place.",
+   "constraints": "1 <= bookings <= 100000; 0 <= start < end <= 1000000000",
+   "giveaways": [
+    "priority queue",
+    "heap",
+    "sweep"
+   ],
+   "expected_complexity": "O(n log n) time"
+  },
+  {
+   "id": "longest-unique-route",
+   "title": "Route Without Repeats",
+   "difficulty": "MEDIUM",
+   "statement": "A bus route is a string of stop letters. Return the length of the longest unbroken part that visits no stop twice.",
+   "constraints": "0 <= length <= 100000",
+   "giveaways": [
+    "sliding window",
+    "two pointer"
+   ],
+   "expected_complexity": "O(n) time"
+  },
+  {
+   "id": "warmer-wait",
+   "title": "Waiting for Warmth",
+   "difficulty": "MEDIUM",
+   "statement": "For each day's temperature, return how many days pass until a warmer one, or 0 if none comes.",
+   "constraints": "1 <= days <= 100000; 30 <= temperature <= 100",
+   "giveaways": [
+    "monotonic",
+    "stack"
+   ],
+   "expected_complexity": "O(n) time, O(n) space"
+  },
+  {
+   "id": "island-farms",
+   "title": "Separate Fields",
+   "difficulty": "MEDIUM",
+   "statement": "A map grid marks soil with 1 and water with 0. Fields are soil cells joined up, down, left or right. Return the number of fields.",
+   "constraints": "1 <= rows, columns <= 300",
+   "giveaways": [
+    "depth-first",
+    "breadth-first",
+    "dfs",
+    "bfs",
+    "union find",
+    "flood"
+   ],
+   "expected_complexity": "O(rows*columns) time"
+  },
+  {
+   "id": "course-order",
+   "title": "Workshop Order",
+   "difficulty": "MEDIUM",
+   "statement": "Some workshops require others first. Given the pairs, decide whether every workshop can be taken.",
+   "constraints": "1 <= workshops <= 2000; 0 <= pairs <= 5000",
+   "giveaways": [
+    "topological",
+    "cycle",
+    "dfs",
+    "bfs"
+   ],
+   "expected_complexity": "O(V+E) time"
+  },
+  {
+   "id": "top-songs",
+   "title": "Most Played",
+   "difficulty": "MEDIUM",
+   "statement": "From a play log of song ids, return the k ids played most often, in any order.",
+   "constraints": "1 <= log <= 100000; 1 <= k <= distinct songs",
+   "giveaways": [
+    "heap",
+    "priority queue",
+    "bucket"
+   ],
+   "expected_complexity": "O(n log k) or O(n) time"
+  },
+  {
+   "id": "bakery-rate",
+   "title": "Baking Rate",
+   "difficulty": "MEDIUM",
+   "statement": "Trays have some number of rolls. Each hour you eat from one tray at a fixed rate. Return the smallest whole rate that clears every tray within h hours.",
+   "constraints": "1 <= trays <= 10000; trays <= h <= 1000000000; 1 <= rolls <= 1000000000",
+   "giveaways": [
+    "binary search"
+   ],
+   "expected_complexity": "O(n log max) time"
+  },
+  {
+   "id": "rotated-ledger",
+   "title": "Turned Ledger",
+   "difficulty": "MEDIUM",
+   "statement": "A sorted list of distinct account numbers was rotated at an unknown point. Return the index of a target number, or -1.",
+   "constraints": "1 <= length <= 100000; required O(log n) time",
+   "giveaways": [
+    "binary search"
+   ],
+   "expected_complexity": "O(log n) time"
+  },
+  {
+   "id": "password-permutations",
+   "title": "Seating Orders",
+   "difficulty": "MEDIUM",
+   "statement": "Given up to eight distinct guests, list every possible seating order in a single row.",
+   "constraints": "1 <= guests <= 8",
+   "giveaways": [
+    "backtracking",
+    "recursion"
+   ],
+   "expected_complexity": "O(n * n!) time"
+  },
+  {
+   "id": "skip-houses",
+   "title": "Street Lamps Budget",
+   "difficulty": "MEDIUM",
+   "statement": "Each lamp post yields a saving if repaired, but two neighbouring posts cannot both be repaired this month. Return the largest total saving.",
+   "constraints": "1 <= posts <= 100000; 0 <= saving <= 1000",
+   "giveaways": [
+    "dynamic programming",
+    "memo"
+   ],
+   "expected_complexity": "O(n) time, O(1) space"
+  },
+  {
+   "id": "exact-change",
+   "title": "Exact Change",
+   "difficulty": "MEDIUM",
+   "statement": "With unlimited coins of given values, return the fewest coins that make an amount, or -1 if it cannot be made.",
+   "constraints": "1 <= values <= 12; 0 <= amount <= 10000",
+   "giveaways": [
+    "dynamic programming",
+    "memo",
+    "breadth-first"
+   ],
+   "expected_complexity": "O(amount * values) time"
+  },
+  {
+   "id": "prefix-directory",
+   "title": "Phone Directory",
+   "difficulty": "MEDIUM",
+   "statement": "Support adding names and asking how many stored names begin with a given prefix.",
+   "constraints": "up to 100000 operations; name length <= 50",
+   "giveaways": [
+    "trie",
+    "prefix tree"
+   ],
+   "expected_complexity": "O(length) per operation"
+  },
+  {
+   "id": "friend-circles",
+   "title": "Study Groups",
+   "difficulty": "MEDIUM",
+   "statement": "Pairs of students who study together are given one at a time. After each pair, report how many separate groups exist.",
+   "constraints": "1 <= students <= 100000; up to 100000 pairs",
+   "giveaways": [
+    "union find",
+    "disjoint set"
+   ],
+   "expected_complexity": "near O(1) per pair"
+  },
+  {
+   "id": "subarray-target",
+   "title": "Balanced Ledger Days",
+   "difficulty": "MEDIUM",
+   "statement": "Given daily gains and losses, count the unbroken date ranges whose sum is exactly k.",
+   "constraints": "1 <= days <= 20000; -1000 <= value <= 1000",
+   "giveaways": [
+    "prefix sum",
+    "hash"
+   ],
+   "expected_complexity": "O(n) time, O(n) space"
+  },
+  {
+   "id": "linked-loop",
+   "title": "Looping Playlist",
+   "difficulty": "MEDIUM",
+   "statement": "Each track points to the next one. Return the track where the playlist starts repeating, or nothing if it ends. Use constant extra memory.",
+   "constraints": "0 <= tracks <= 10000",
+   "giveaways": [
+    "slow and fast",
+    "two pointer",
+    "floyd",
+    "tortoise"
+   ],
+   "expected_complexity": "O(n) time, O(1) space"
+  },
+  {
+   "id": "jump-stones",
+   "title": "River Stones",
+   "difficulty": "MEDIUM",
+   "statement": "Each stone tells the furthest number of stones you may jump forward. Decide whether you can reach the last stone from the first.",
+   "constraints": "1 <= stones <= 100000; 0 <= jump <= 100000",
+   "giveaways": [
+    "greedy",
+    "furthest reach"
+   ],
+   "expected_complexity": "O(n) time, O(1) space"
+  },
+  {
+   "id": "cheapest-hops",
+   "title": "Cheapest Ferry",
+   "difficulty": "MEDIUM",
+   "statement": "Ferries connect islands, each with a fare. Return the lowest total fare from one island to another, or -1.",
+   "constraints": "1 <= islands <= 1000; 0 <= ferries <= 20000; fares are positive",
+   "giveaways": [
+    "dijkstra",
+    "priority queue",
+    "heap"
+   ],
+   "expected_complexity": "O(E log V) time"
+  },
+  {
+   "id": "rainwater-roof",
+   "title": "Roof Gutters",
+   "difficulty": "HARD",
+   "statement": "Roof segments of different heights sit side by side. Return how much rain water stays trapped between them.",
+   "constraints": "1 <= segments <= 20000; 0 <= height <= 100000",
+   "giveaways": [
+    "two pointer",
+    "monotonic",
+    "prefix max"
+   ],
+   "expected_complexity": "O(n) time, O(1) space"
+  },
+  {
+   "id": "window-peaks",
+   "title": "Tallest in View",
+   "difficulty": "HARD",
+   "statement": "For every run of k consecutive buildings, report the tallest height.",
+   "constraints": "1 <= k <= buildings <= 100000",
+   "giveaways": [
+    "deque",
+    "monotonic"
+   ],
+   "expected_complexity": "O(n) time"
+  },
+  {
+   "id": "word-steps",
+   "title": "Word Steps",
+   "difficulty": "HARD",
+   "statement": "Change one letter at a time, each step being a word from the list, to turn a start word into an end word. Return the fewest words in such a chain, or 0.",
+   "constraints": "word length <= 10; list <= 5000",
+   "giveaways": [
+    "breadth-first",
+    "bfs"
+   ],
+   "expected_complexity": "O(n * length^2) time"
+  },
+  {
+   "id": "median-feed",
+   "title": "Running Median",
+   "difficulty": "HARD",
+   "statement": "Numbers arrive one at a time. After each, report the median of everything seen.",
+   "constraints": "up to 50000 numbers; -100000 <= number <= 100000",
+   "giveaways": [
+    "two heaps",
+    "heap",
+    "priority queue"
+   ],
+   "expected_complexity": "O(log n) per number"
+  },
+  {
+   "id": "edit-labels",
+   "title": "Label Repair",
+   "difficulty": "HARD",
+   "statement": "Return the fewest single-character insertions, deletions or replacements that turn one label into another.",
+   "constraints": "0 <= length <= 500",
+   "giveaways": [
+    "dynamic programming",
+    "memo",
+    "table"
+   ],
+   "expected_complexity": "O(n*m) time"
+  }
+ ]
+}

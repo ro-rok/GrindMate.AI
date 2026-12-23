@@ -79,6 +79,7 @@ INDEXES: dict[str, list[tuple]] = {
     "llm_global": [([("key", UP)], {"unique": True}), _ttl("idx_llm_global_ttl")],
     "llm_inflight": [([("user_id", UP), ("slot", UP)], {"unique": True}), ([("user_id", UP), ("fingerprint", UP)], {"unique": True}),
                      _ttl("idx_llm_inflight_ttl")],
+    "eval_runs": [([("created_at", DOWN)], {}), _ttl("idx_eval_runs_ttl")],
     "llm_usage": [([("user_id", UP), ("at", DOWN)], {}), _ttl("idx_llm_usage_ttl")],
 }
 

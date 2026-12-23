@@ -46,7 +46,7 @@ async def recent_history(db, user_id: str, problem_id: ObjectId) -> list[dict]:
             if r.get("role") in ("user", "assistant") and r.get("content")]
 
 
-async def _checked_reply(db, user, *, system, messages, level, context, purpose, selection):
+async def checked_reply(db, user, *, system, messages, level, context, purpose, selection):
     """One rewrite if the reply breaks its level; after that it is withheld."""
     result, meta = await llm.generate(db, user, system=system, messages=messages, purpose=purpose, selection=selection)
     problems = validate.violations(result.text, level, context)
@@ -86,7 +86,7 @@ async def chat(db, user, question_ref: str, message: str, *, mode: str | None = 
     tag = prompts.new_tag()
     messages = await recent_history(db, str(user.id), problem["_id"])
     messages.append({"role": "user", "content": prompts.user_message(tag, problem, level, message, code=code, language=language, blind=blind)})
-    result, meta = await _checked_reply(
+    result, meta = await checked_reply(
         db, user, system=prompts.system_prompt(level, mode, tag, language), messages=messages, level=level,
         context=_context(problem, message, code), purpose=purpose, selection=selection or llm.resolve(user))
 
@@ -135,7 +135,7 @@ async def hint(db, user, question_ref: str, level: int, *, language: str | None 
         tag = prompts.new_tag()
         messages = [{"role": "user", "content": prompts.user_message(tag, problem, level, prompts.hint_request(level),
                                                                      language=language, blind=blind)}]
-        result, meta = await _checked_reply(
+        result, meta = await checked_reply(
             db, user, system=prompts.system_prompt(level, "socratic", tag, language), messages=messages, level=level,
             context=_context(problem), purpose="hint", selection=selection)
         content, tokens = result.text, result.total_tokens

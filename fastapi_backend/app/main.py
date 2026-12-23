@@ -10,7 +10,7 @@ from .core.errors import register_error_handlers
 from .db import get_database
 from .init_db import create_indexes
 from .middleware import CSRFMiddleware, RateLimitMiddleware, SecurityHeadersMiddleware
-from .routers import admin, analytics, auth, companies, patterns, ping, questions, timer, tutor, users, workspace, prep, practice
+from .routers import admin, analytics, auth, companies, patterns, ping, questions, timer, tutor, users, workspace, prep, practice, interview, quality
 
 logger = logging.getLogger("grindmate")
 
@@ -48,7 +48,7 @@ def create_app() -> FastAPI:
     register_error_handlers(app)
 
     # tutor before questions: /questions/rate-budget must not be read as a question called "rate-budget"
-    for module in (ping, auth, users, companies, tutor, questions, timer, patterns, admin, analytics, workspace, prep, practice):
+    for module in (ping, auth, users, companies, tutor, questions, timer, patterns, admin, analytics, workspace, prep, practice, interview, quality):
         app.include_router(module.router)
 
     @app.get("/")
