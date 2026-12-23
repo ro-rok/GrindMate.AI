@@ -77,7 +77,8 @@ INDEXES: dict[str, list[tuple]] = {
     "rate_limits": [([("user_id", UP), ("date", UP)], {"name": "idx_rate_limits_user_date_unique", "unique": True}),
                     _ttl("idx_rate_limits_ttl")],
     "llm_global": [([("key", UP)], {"unique": True}), _ttl("idx_llm_global_ttl")],
-    "llm_inflight": [([("user_id", UP), ("slot", UP)], {"unique": True}), _ttl("idx_llm_inflight_ttl")],
+    "llm_inflight": [([("user_id", UP), ("slot", UP)], {"unique": True}), ([("user_id", UP), ("fingerprint", UP)], {"unique": True}),
+                     _ttl("idx_llm_inflight_ttl")],
     "llm_usage": [([("user_id", UP), ("at", DOWN)], {}), _ttl("idx_llm_usage_ttl")],
 }
 

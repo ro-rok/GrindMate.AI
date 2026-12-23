@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Optional, Any
 from bson import ObjectId
-from pydantic import BaseModel, ConfigDict, EmailStr, field_serializer
+from pydantic import BaseModel, ConfigDict, field_serializer
 from pydantic_core import core_schema
 
 

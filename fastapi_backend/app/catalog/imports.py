@@ -11,6 +11,7 @@ from pymongo.errors import DuplicateKeyError
 
 from ..core.clock import utcnow
 from ..core.errors import AppError
+from ..services.account import PROGRESS_COLLECTIONS
 from ..services.pattern_service import get_pattern_service
 from .identity import company_slug
 
@@ -235,13 +236,20 @@ async def _apply(db, snapshot_id, result: dict):
         await _update(db, snapshot_id, "associations", current, {"active": False, "removed_by": snapshot_id})
 
 
+async def _has_learner_work(db, problem_id) -> bool:
+    for name in PROGRESS_COLLECTIONS:
+        if await db[name].find_one({"$or": [{"question_id": problem_id}, {"problem_id": problem_id}]}):
+            return True
+    return False
+
+
 async def _undo(db, snapshot_id):
     entries = [e async for e in db["catalog_undo"].find({"snapshot_id": snapshot_id}, sort=[("_id", -1)])]
     for entry in entries:
         collection, doc_id, before = entry["collection"], entry["doc_id"], entry["before"]
         if before is not None:
             await db[collection].replace_one({"_id": doc_id}, before, upsert=True)
-        elif collection == "problems" and await db["user_questions"].find_one({"question_id": doc_id}):
+        elif collection == "problems" and await _has_learner_work(db, doc_id):
             # Someone has worked on it since: keep their history, hide the problem.
             await db[collection].update_one({"_id": doc_id}, {"$set": {"removed": True}})
         else:

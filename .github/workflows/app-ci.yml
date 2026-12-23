@@ -24,6 +24,8 @@ jobs:
           cache-dependency-path: fastapi_backend/requirements*.txt
       - run: pip install -r requirements-dev.txt
         working-directory: fastapi_backend
+      - run: pip install ruff && ruff check --select F app tests scripts set_admin.py
+        working-directory: fastapi_backend
       - run: python -m pytest -q
         working-directory: fastapi_backend
         env:

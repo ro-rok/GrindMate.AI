@@ -39,7 +39,7 @@ class Settings(BaseSettings):
     groq_default_model: str = "openai/gpt-oss-20b"
     free_requests_per_day: int = 30
     free_tokens_per_day: int = 40_000
-    global_free_requests_per_day: int = 900
+    global_free_requests_per_day: int = 100
     global_free_tokens_per_day: int = 180_000
     max_concurrent_requests_per_user: int = 2
     llm_timeout_seconds: float = 45.0

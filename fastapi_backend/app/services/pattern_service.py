@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 from typing import List, Dict, Set
 from datetime import datetime
+
+from ..core.clock import utcnow
 import logging
 
 logger = logging.getLogger(__name__)
@@ -39,7 +41,7 @@ class PatternService:
             self.mappings = config.get("mappings", {})
             self.pattern_descriptions = config.get("pattern_descriptions", {})
             self.version = config.get("version", "unknown")
-            self.last_loaded = datetime.utcnow()
+            self.last_loaded = utcnow()
             self.last_modified = current_mtime
             
             logger.info(

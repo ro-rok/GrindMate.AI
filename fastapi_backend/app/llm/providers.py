@@ -147,6 +147,9 @@ async def _anthropic(model: Model, key: str, system: str, messages: list, effort
     spent_in = usage.input_tokens + (usage.cache_read_input_tokens or 0) + (usage.cache_creation_input_tokens or 0)
     text = "".join(b.text for b in message.content if b.type == "text").strip()
     result = Result(text, spent_in, usage.output_tokens)
+    if message.stop_reason == "schema_enforcement_failed":
+        # The answer did not follow the required shape; the documentation says to discard it and that asking again can work.
+        raise ProviderError("unavailable", tokens=result.total_tokens)
     if message.stop_reason == "refusal":
         raise ProviderError("refused", tokens=result.total_tokens)
     if message.stop_reason == "max_tokens" or not text:

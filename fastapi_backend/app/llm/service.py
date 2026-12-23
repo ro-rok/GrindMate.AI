@@ -1,5 +1,6 @@
 """Pick the model and key, reserve quota, call with bounded retries, record usage."""
 import asyncio
+import json
 import random
 import time
 from dataclasses import dataclass
@@ -10,6 +11,7 @@ from bson import ObjectId
 from ..config import get_settings
 from ..core.clock import utcnow
 from ..core.errors import AppError
+from ..core.security import sha256
 from . import keys, providers, quota
 from .registry import PROVIDERS, Model, estimate_cost, find
 
@@ -55,7 +57,8 @@ async def generate(db, user, *, system: str, messages: list, purpose: str, schem
                    selection: Selection | None = None) -> tuple[providers.Result, dict]:
     selection = selection or resolve(user)
     model, user_id = selection.model, str(user.id)
-    async with quota.concurrency_slot(db, user_id):
+    fingerprint = sha256(json.dumps([model.id, selection.effort, system, messages]))
+    async with quota.concurrency_slot(db, user_id, fingerprint):
         reservation = None
         if not selection.own:
             reservation = await quota.reserve_free(db, user_id, user.timezone, model.id, estimate_tokens(system, messages))

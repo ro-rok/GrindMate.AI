@@ -6,7 +6,8 @@ All admin actions are logged with actor information, action type,
 timestamp, and metadata. Sensitive data is sanitized before logging.
 """
 
-from datetime import datetime
+
+from ..core.clock import utcnow
 from typing import Any, Dict, Optional
 from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
@@ -14,7 +15,7 @@ from fastapi import Request
 
 from ..core.security import client_ip
 
-from .sanitizer_service import SanitizerService, get_sanitizer_service
+from .sanitizer_service import get_sanitizer_service
 
 
 class AuditLoggerService:
@@ -71,7 +72,7 @@ class AuditLoggerService:
             'actor_user_id': str(actor_user_id),
             'actor_email': actor_email,
             'action': action,
-            'timestamp': datetime.utcnow(),
+            'timestamp': utcnow(),
             'metadata': sanitized_metadata,
             'ip_address': ip_address,
             'user_agent': user_agent

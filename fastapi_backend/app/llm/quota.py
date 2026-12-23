@@ -83,17 +83,21 @@ async def budget(db, user_id: str, tz: str) -> dict:
 
 
 class concurrency_slot:
-    """At most N model calls in flight per learner. A slot left by a crash expires."""
+    """
+    At most N model calls in flight per learner, and never the same one twice (a double click
+    or a second tab). A slot left by a crash expires.
+    """
 
-    def __init__(self, db, user_id: str):
-        self.db, self.user_id, self.slot = db, ObjectId(user_id), None
+    def __init__(self, db, user_id: str, fingerprint: str):
+        self.db, self.user_id, self.fingerprint, self.slot = db, ObjectId(user_id), fingerprint, None
 
     async def __aenter__(self):
         now = utcnow()
         await self.db["llm_inflight"].delete_many({"user_id": self.user_id, "expires_at": {"$lt": now}})
         for slot in range(get_settings().max_concurrent_requests_per_user):
             try:
-                await self.db["llm_inflight"].insert_one({"user_id": self.user_id, "slot": slot, "expires_at": now + timedelta(minutes=3)})
+                await self.db["llm_inflight"].insert_one({"user_id": self.user_id, "slot": slot, "fingerprint": self.fingerprint,
+                                                          "expires_at": now + timedelta(minutes=3)})
                 self.slot = slot
                 return self
             except DuplicateKeyError:
