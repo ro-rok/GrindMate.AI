@@ -19,6 +19,7 @@ router = APIRouter(tags=["tutor"])
 class HintRequest(BaseModel):
     override: bool = False  # kept so older clients are not rejected; levels always open in order
     language: str | None = Field(default=None, max_length=20)
+    blind: bool = False  # keep topic and pattern labels out of the prompt
 
 
 class QuickRequest(BaseModel):
@@ -33,6 +34,7 @@ class ChatRequest(BaseModel):
     tutor_mode: str = "socratic"
     user_code: str | None = Field(default=None, max_length=100_000)
     language: str | None = Field(default=None, max_length=20)
+    blind: bool = False
 
 
 class SessionStart(BaseModel):
@@ -67,7 +69,8 @@ async def hints(question_ref: str, current_user: CurrentUser, db=Depends(get_dat
 @router.post("/questions/{question_ref}/hints/{level}/unlock")
 async def unlock(question_ref: str, level: int, current_user: CurrentUser, request: HintRequest | None = None,
                  db=Depends(get_database)):
-    out = await pipeline.hint(db, current_user, question_ref, level, language=(request or HintRequest()).language)
+    request = request or HintRequest()
+    out = await pipeline.hint(db, current_user, question_ref, level, language=request.language, blind=request.blind)
     budget = await quota.budget(db, str(current_user.id), current_user.timezone)
     return {"hint_level": out["level"], "hint_content": out["content"], "tokens_used": out["tokens"], "cached": out["cached"],
             "model": (out["meta"] or {}).get("model"), "rate_budget_remaining": budget["requests_remaining"]}
@@ -100,7 +103,7 @@ async def chat(body: ChatRequest, current_user: CurrentUser, db=Depends(get_data
     problem = await store.require_problem(db, body.question_id)
     session = await _session(db, str(current_user.id), problem["_id"])
     out = await pipeline.chat(db, current_user, body.question_id, body.message, mode=body.tutor_mode, code=body.user_code,
-                              language=body.language, session_id=session["_id"],
+                              language=body.language, session_id=session["_id"], blind=body.blind,
                               purpose="review" if body.tutor_mode == "code_review" else "chat")
     await db["tutor_sessions"].update_one(
         {"_id": session["_id"]}, {"$inc": {"messages_count": 2}, "$set": {"tutor_mode": body.tutor_mode[:20], "updated_at": utcnow()}})
