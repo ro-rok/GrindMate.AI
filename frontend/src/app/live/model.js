@@ -7,6 +7,16 @@ import { esc } from '../../lib/ui.js';
 import { HINT_LEVELS } from '../../lib/data.js';
 
 const cache = new Map();
+/** What is kept on the account, read from the browser's record. The first approach is kept as written. */
+export function syncFields(s) {
+  const notes = (s.notes || '').slice(0, 8000), first = s.approach?.initial || '';
+  return {
+    code: s.touched || s.sync?.version ? (s.drafts[s.lang] || '').slice(0, 20000) : '', language: s.lang === 'plain' ? '' : s.lang,
+    notes, approach_initial: first, approach_revised: first && notes.slice(0, 2000) !== first ? notes.slice(0, 2000) : '',
+    approach_final: s.approach?.final || '', reflection: (s.reflection || '').slice(0, 4000)
+  };
+}
+export const differs = (a, b) => ['code', 'language', 'notes', 'approach_initial', 'approach_revised', 'approach_final', 'reflection'].some((k) => (a?.[k] || '') !== (b?.[k] || ''));
 export function work() {
   const id = user()?.id || 'guest'; if (cache.has(id)) return cache.get(id);
   const p = createPractice(`live-${id}`);
@@ -14,7 +24,7 @@ export function work() {
     const g = work.guest ||= createPractice('live-guest'), a = g.store.get('sessions'); const b = p.store.get('sessions'); let n = 0;
     for (const [k, s] of Object.entries(a)) if (!b[k]) { b[k] = s; n++; } if (n) p.store.set('sessions', b); if (Object.keys(a).length) g.store.set('sessions', {});
   }
-  const touched = (s) => Boolean(editedOf(s) || s.hints || s.notes || s.turns.length);
+  const touched = (s) => Boolean(editedOf(s) || s.hints || s.notes || s.turns.length || s.sync?.version);
   const up = (ref, fn, o) => p.write(ref, (s) => { fn(s); s.touched = touched(s); }, o);
   const log = (s, type, meta) => { s.events.push({ at: Date.now(), type, ...meta }); if (s.events.length > 60) s.events.shift(); };
   const copy = (s, reason) => { const code = s.drafts[s.lang] || '', l = s.snapshots.at(-1); if (l && l.code === code && l.lang === s.lang) return; s.snapshots.push({ at: Date.now(), reason, lang: s.lang, code, hints: s.hints }); if (s.snapshots.length > 12) s.snapshots.splice(1, 1); };
@@ -33,6 +43,16 @@ export function work() {
     saveDraft: (ref, code, caret) => up(ref, (s) => { const was = s.drafts[s.lang]; s.drafts[s.lang] = code; s.caret = caret; if (was !== code) { if (s.state === 'not_started') { s.state = 'attempting'; log(s, 'attempt'); } helped(s); } }),
     setLang: (ref, l) => up(ref, (s) => { s.lang = l; s.caret = null; s.drafts[l] ??= s.starter?.[l] || ''; }),
     saveNotes: (ref, v) => up(ref, (s) => { s.notes = v; }),
+    setApproach: (ref, which, v) => up(ref, (s) => { s.approach = { ...s.approach, [which]: v.slice(0, 2000) }; }),
+    setSync: (ref, sync) => p.write(ref, (s) => { s.sync = sync; }, { touch: false }),
+    /** The account's copy replaces this browser's. */
+    applyRemote: (ref, r) => up(ref, (s) => {
+      if (r.language) s.lang = r.language; if (r.code || r.version) s.drafts[s.lang] = r.code || s.starter?.[s.lang] || ''; s.caret = null;
+      s.notes = r.notes || ''; s.reflection = r.reflection || ''; s.approach = { initial: r.approach_initial || '', final: r.approach_final || '' };
+      s.sync = { version: r.version }; s.sync.sent = { ...syncFields({ ...s, touched: true }) };
+    }),
+    /** Holds on to a copy that is about to be replaced. */
+    keepText: (ref, code, lang) => up(ref, (s) => { if (code) { s.snapshots.push({ at: Date.now(), reason: 'manual', lang: lang || s.lang, code, hints: s.hints }); if (s.snapshots.length > 12) s.snapshots.splice(1, 1); } }),
     setOutcome: (ref, o) => up(ref, (s) => { s.outcome = o; s.state = o; copy(s, o); log(s, 'outcome', { outcome: o }); }),
     keep: (ref, reason) => up(ref, (s) => copy(s, reason)),
     addHint: (ref, level, text) => up(ref, (s) => { const fresh = level > s.hints; if (fresh) copy(s, 'hint'); s.hintText[level] = text; if (fresh) { s.hints = level; log(s, 'hint', { level }); if (s.state === 'not_started') s.state = 'attempting'; } }),
@@ -42,7 +62,7 @@ export function work() {
     clearTurns: (ref) => up(ref, (s) => { s.turns = []; s.feedback = null; }),
     addNotesOnDraft: (ref, text) => up(ref, (s) => { s.feedback = { at: Date.now(), text }; log(s, 'feedback'); }),
     setElapsed: (ref, n) => p.write(ref, (s) => { s.elapsed = n; }, { touch: false }),
-    startOver: (ref) => p.write(ref, (s) => { const { slug, meta, starter, langs, bare, lang, hintText, hints, elapsed } = s; Object.assign(s, { slug, meta, starter, langs, bare, lang, hintText, hints, elapsed, drafts: { [lang]: starter?.[lang] || '' }, caret: null, notes: '', reflection: '', turns: [], tutorInput: '', feedback: null, snapshots: [], events: [], state: 'not_started', outcome: null, startedAt: Date.now(), touched: false }); }),
+    startOver: (ref) => p.write(ref, (s) => { const { slug, meta, starter, langs, bare, lang, hintText, hints, elapsed } = s; Object.assign(s, { slug, meta, starter, langs, bare, lang, hintText, hints, elapsed, drafts: { [lang]: starter?.[lang] || '' }, caret: null, notes: '', reflection: '', approach: {}, sync: null, turns: [], tutorInput: '', feedback: null, snapshots: [], events: [], state: 'not_started', outcome: null, startedAt: Date.now(), touched: false }); }),
     started: () => Object.values(p.store.get('sessions')).filter((s) => s.startedAt && s.meta).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)),
     resumable: () => w.started().filter((s) => s.outcome !== 'solved' && touched(s)),
     byId: (id) => Object.values(p.store.get('sessions')).find((s) => s.meta?.id === id) || null

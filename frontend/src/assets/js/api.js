@@ -17,7 +17,8 @@ export class ApiError extends Error { constructor(status, message, data, retryAt
 const SAY = { 0: 'The GrindMate server isn’t answering. Check your connection and try again.', 401: 'Log in to do this.', 403: 'Your account can’t do this.', 404: 'That isn’t on the server any more.', 408: 'The server took too long to answer. Try again.', 429: 'Too many requests. Wait a minute and try again.' };
 function message(status, d) {
   const x = d?.detail; const t = typeof x === 'string' ? x : x?.error_message || x?.error || x?.message || d?.error_message || (Array.isArray(d?.errors) && d.errors.map((e) => e.message).filter(Boolean).join(' ')) || d?.message || (typeof d?.error === 'string' ? d.error : '');
-  return status >= 500 ? 'The GrindMate server had a problem. Nothing you wrote was lost.' : t || SAY[status] || `The server answered with an error (${status}).`;
+  // A coded error is one the server wrote for people to read (a withheld reply, a provider that is down).
+  return status >= 500 && !d?.code ? 'The GrindMate server had a problem. Nothing you wrote was lost.' : t || SAY[status] || `The server answered with an error (${status}).`;
 }
 const qs = (o) => { const p = new URLSearchParams(); for (const [k, v] of Object.entries(o || {})) if (v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && !v.length)) p.set(k, Array.isArray(v) ? v.join(',') : v); const s = p.toString(); return s ? `?${s}` : ''; };
 
@@ -45,7 +46,7 @@ async function call(method, path, o = {}) {
     try { return await send(method, path, o); } catch (e3) { if (e3.status === 401) setUser(null); throw e3; }
   }
 }
-const get = (p, query, o) => call('GET', p, { query, ...o }), post = (p, body = {}, o) => call('POST', p, { body, ...o }), patch = (p, body) => call('PATCH', p, { body }), del = (p, query) => call('DELETE', p, { query });
+const get = (p, query, o) => call('GET', p, { query, ...o }), post = (p, body = {}, o) => call('POST', p, { body, ...o }), put = (p, body, o) => call('PUT', p, { body, ...o }), patch = (p, body) => call('PATCH', p, { body }), del = (p, query) => call('DELETE', p, { query });
 const E = encodeURIComponent, me = () => user()?.id;
 
 // Signing in answers with the person and the CSRF token. An older server leaves the token out, so ask for it.
@@ -64,7 +65,7 @@ export const auth = {
 };
 export const server = { ping: () => send('GET', '/ping', { timeout: 15e3 }), health: () => send('GET', '/health') };
 export const companies = {
-  list: () => get('/companies'), one: (id) => get(`/companies/${E(id)}`), topics: (id) => get(`/companies/${E(id)}/topics`), refresh: (id) => post(`/companies/${E(id)}/refresh`),
+  list: () => get('/companies'), one: (id) => get(`/companies/${E(id)}`), topics: (id) => get(`/companies/${E(id)}/topics`),
   hasQuestions: (id) => get(`/companies/${E(id)}/questions.json`, { limit: 1, sort: 'recency' }).then((r) => (Array.isArray(r) ? r.length : r?.questions?.length || 0) > 0)
 };
 export const questions = {
@@ -95,16 +96,53 @@ export const account = {
   analytics: () => get('/users/me/analytics'), streak: () => get('/users/me/streak'), recentCompanies: (limit = 5) => get('/analytics/user/recent-solved-companies', { limit }),
   // The server's reply to this one carries more than it should (a hash of the security answer), so it is dropped here.
   save: async (b) => { const u = user(); await patch('/users/me', b); if (u) setUser({ ...u, ...(b.timezone ? { timezone: b.timezone } : {}), ...(b.preferences ? { reducedMotion: Boolean(b.preferences.reduced_motion) } : {}), ...(b.security_question_id ? { questionId: b.security_question_id } : {}) }); },
-  addKey: (k) => post('/users/me/byok', { groq_api_key: k }), removeKey: () => del('/users/me/byok'),
   resetProgress: (company) => post('/users/reset_progress', { user_id: me(), ...(company ? { company_id: company } : {}) }), remove: async () => { await del('/users/me'); setUser(null); }
 };
 const A = '/api/admin';
 export const admin = {
   dashboard: () => get('/analytics/admin/dashboard'), addSlugs: () => post(`${A}/migrate/slugs`), refreshCompany: (id) => post(`${A}/companies/${E(id)}/refresh`, {}, { timeout: 120e3 }), populateAll: () => post(`${A}/companies/populate-all`, {}, { timeout: 600e3 }),
+  catalog: () => get(`${A}/catalog/status`), checkUpdate: () => get(`${A}/catalog/check-update`, null, { timeout: 60e3 }), imports: () => get(`${A}/catalog/imports`), importDetail: (id) => get(`${A}/catalog/imports/${E(id)}`, null, { timeout: 120e3 }),
+  upload: (b) => post(`${A}/catalog/imports`, b, { timeout: 300e3 }), fetchSource: (company) => post(`${A}/catalog/fetch-source`, { company: company || null }, { timeout: 600e3 }), decide: (id, action) => post(`${A}/catalog/imports/${E(id)}/${action}`, {}, { timeout: 600e3 }),
+  feedback: (status) => get(`${A}/feedback`, { status }), setFeedback: (id, status) => patch(`${A}/feedback/${E(id)}`, { status }), benchmark: () => get(`${A}/evals/benchmark`), compare: (b) => post(`${A}/evals/compare`, b, { timeout: 300e3 }),
   importQuestions: (step, raw, list) => post(`${A}/import/graphql-dump/${step}`, { raw, list_name: list, source: 'leetcode_favorites' }, { timeout: 120e3 }),
   importCompany: (step, raw, company, timeframe, skipSolved) => post(`${A}/import/graphql-dump/company-${step}`, { raw, company_id: company, timeframe, exclude_solved: skipSolved }, { timeout: 120e3 }),
   questions: (f) => get(`${A}/questions`, f), edit: (id, b) => patch(`${A}/questions/${E(id)}`, b), remove: (id) => post(`${A}/questions/${E(id)}/mark-removed`), restore: (id) => post(`${A}/questions/${E(id)}/unremove`), logs: (f) => get(`${A}/audit-logs`, f)
 };
+
+// ---- tutor models and the learner's own keys ----
+export const llm = {
+  get: () => get('/users/me/llm'), saveKey: (p, k) => put(`/users/me/llm/keys/${E(p)}`, { api_key: k }), removeKey: (p) => del(`/users/me/llm/keys/${E(p)}`),
+  choose: (b) => put('/users/me/llm/preferences', b)
+};
+// ---- what the learner is writing, kept on the account too ----
+export const workspaces = {
+  load: (id) => get(`/questions/${E(id)}/workspace`), save: (id, version, fields, o) => put(`/questions/${E(id)}/workspace`, { base_version: version, ...fields }, o), clear: (id) => del(`/questions/${E(id)}/workspace`),
+  snapshots: (id) => get(`/questions/${E(id)}/snapshots`), keep: (id, b) => post(`/questions/${E(id)}/snapshots`, b), removeSnapshot: (sid) => del(`/snapshots/${E(sid)}`), compare: (before, after) => get('/snapshots/compare', { before, after }),
+  finish: (id, b, o) => post(`/questions/${E(id)}/attempts/finish`, b, o), timeline: (id) => get(`/questions/${E(id)}/timeline`)
+};
+export const prep = {
+  companies: (f) => get('/prep/companies', f), plan: () => get('/prep/queue'), build: (b) => post('/prep/queue', b), change: (id, action) => post(`/prep/queue/${E(id)}`, { action }),
+  revisions: () => get('/review'), postpone: (id, days = 1) => post(`/review/${E(id)}/postpone`, { days }), map: () => get('/learning/map'), paths: () => get('/learning/paths'), topic: (node) => get(`/learning/nodes/${E(node)}/problems`),
+  report: (days) => get('/reports/preparation', { days })
+};
+const SLOW = { timeout: 120e3 }; // a model writes these
+export const practice = {
+  startPattern: (company) => post('/practice/pattern-challenges', company ? { company } : {}, SLOW), guess: (id, b) => post(`/practice/pattern-challenges/${E(id)}/answer`, b),
+  constraint: (qid) => post(`/questions/${E(qid)}/challenges/constraint`, {}, SLOW), answerConstraint: (id, answer) => post(`/practice/constraints/${E(id)}/answer`, { answer }),
+  cases: (qid) => get(`/questions/${E(qid)}/edge-cases`), addCase: (qid, b) => post(`/questions/${E(qid)}/edge-cases`, b), suggestCases: (qid) => post(`/questions/${E(qid)}/edge-cases/suggest`, {}, SLOW), observe: (id, b) => patch(`/practice/edge-cases/${E(id)}`, b), removeCase: (id) => del(`/practice/edge-cases/${E(id)}`),
+  explanations: (qid) => get(`/questions/${E(qid)}/explanations`), explain: (qid, b) => post(`/questions/${E(qid)}/explanations`, b, SLOW)
+};
+export const memory = {
+  observations: () => get('/memory/observations'), editObservation: (id, b) => patch(`/memory/observations/${E(id)}`, b),
+  mistakes: () => get('/memory/mistakes'), addMistake: (b) => post('/memory/mistakes', b), suggestMistakes: (qid) => post(`/questions/${E(qid)}/mistakes/suggest`, {}, SLOW), editMistake: (id, b) => patch(`/memory/mistakes/${E(id)}`, b), removeMistake: (id) => del(`/memory/mistakes/${E(id)}`),
+  cards: () => get('/memory/flashcards'), addCard: (b) => post('/memory/flashcards', b), cardFrom: (mistake) => post(`/memory/mistakes/${E(mistake)}/flashcard`), reviewCard: (id, result) => post(`/memory/flashcards/${E(id)}/review`, { result }), removeCard: (id) => del(`/memory/flashcards/${E(id)}`)
+};
+export const interviews = {
+  list: () => get('/interviews'), start: (b) => post('/interviews', b, SLOW), get: (id) => get(`/interviews/${E(id)}`), advance: (id, from) => post(`/interviews/${E(id)}/advance`, { from_stage: from }),
+  pause: (id) => post(`/interviews/${E(id)}/pause`), resume: (id) => post(`/interviews/${E(id)}/resume`), say: (id, b) => post(`/interviews/${E(id)}/messages`, b, SLOW), finish: (id, b) => post(`/interviews/${E(id)}/finish`, b),
+  replay: (id) => get(`/interviews/${E(id)}/replay`), retrospective: (id) => post(`/interviews/${E(id)}/retrospective`, {}, SLOW)
+};
+export const hintFeedback = (qid, level, b) => post(`/questions/${E(qid)}/hints/${level}/feedback`, b);
 
 // ---- keep the server awake and the session fresh, on the current app's schedule ----
 export function keepAlive({ slow, awake, gone }) {
