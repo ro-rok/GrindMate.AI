@@ -1,0 +1,2 @@
+// The server knows these by number (1 to 10); the wording is its own.
+export const QUESTIONS_10 = ['What city were you born in?', 'What was the name of your first pet?', 'What was your mother’s maiden name?', 'What was the name of your elementary school?', 'What was your childhood nickname?', 'What street did you grow up on?', 'What was the make of your first car?', 'What is your favorite movie?', 'What was your favorite food as a child?', 'What is the name of your best friend from childhood?'];

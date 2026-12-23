@@ -1,0 +1,10 @@
+{
+  "name": "grindmate-frontend",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "build": "node build.mjs",
+    "dev": "VITE_API_URL=${VITE_API_URL:-http://localhost:8000} node build.mjs && node serve.mjs"
+  }
+}

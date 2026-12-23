@@ -1,0 +1,16 @@
+/* Mechanics only. Concepts own every visual decision; override .k-toast/.k-proto freely. */
+.k-sr,.sr-only{position:absolute!important;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
+[hidden]{display:none!important}
+.k-toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));transform:translate(-50%,16px);max-width:min(92vw,520px);padding:12px 18px;border-radius:12px;background:#1b1d2a;color:#fff;font:500 .9375rem/1.4 var(--k-font,system-ui);opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;z-index:90}
+.k-toast.is-on{opacity:1;transform:translate(-50%,0)}
+.k-proto{width:min(440px,calc(100vw - 32px));max-height:calc(100dvh - 32px);margin:auto;padding:0;border:0;border-radius:20px;background:#fff;color:#1b1d2a;font:400 1rem/1.5 var(--k-font,system-ui);box-shadow:0 24px 80px rgba(20,21,40,.35)}
+.k-proto::backdrop{background:rgba(16,18,34,.5)}
+.k-proto-in{padding:24px;display:grid;gap:18px}.k-proto h2{margin:0;font-size:1.25rem;font-weight:500}.k-proto p{margin:0;color:#4b4e63}
+.k-proto fieldset{margin:0;padding:0;border:0;display:flex;flex-wrap:wrap;gap:8px 16px}.k-proto legend{padding:0;margin-bottom:8px;font-weight:600;font-size:.9375rem}
+.k-proto label{display:inline-flex;align-items:center;gap:8px;min-height:32px}.k-proto input{width:18px;height:18px;accent-color:#3b4bd8}
+.k-proto button{min-height:40px;padding:0 16px;border-radius:999px;border:1px solid #8286a0;background:none;color:inherit;font:inherit;cursor:pointer}.k-proto button:hover{background:#f0f1fb}
+.k-proto button:focus-visible,.k-proto input:focus-visible{outline:3px solid #3b4bd8;outline-offset:2px}
+.k-proto-foot{display:flex;justify-content:space-between;gap:12px;padding-top:4px}
+[data-theme=dark] .k-proto{background:#1c2040;color:#ecedf8}[data-theme=dark] .k-proto p{color:#c9cbe0}[data-theme=dark] .k-proto button:hover{background:#2b3266}[data-theme=dark] .k-proto input{accent-color:#aab4ff}
+[data-theme=dark] .k-proto button:focus-visible,[data-theme=dark] .k-proto input:focus-visible{outline-color:#aab4ff}
+@media (prefers-reduced-motion:reduce){.k-toast{transition:none}}

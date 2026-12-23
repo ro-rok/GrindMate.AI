@@ -111,17 +111,9 @@ uvicorn app.main:app --reload --port 8000
 **Frontend Setup**
 
 ```bash
-cd leetcode-tracker-frontend
+cd frontend
 
-# Install dependencies
-npm install
-
-# Set up environment variables
-cp .env.example .env
-# Edit .env and set:
-# VITE_API_URL=http://localhost:8000
-
-# Run development server
+# No packages to install. Uses the backend on http://localhost:8000
 npm run dev
 ```
 
@@ -174,7 +166,11 @@ Huge thanks to @liquidslr for the original company-wise LeetCode dataset and ins
 ```bash
 cd fastapi_backend
 
-# Run all tests
+# In-memory database, nothing to set up
+pip install -r requirements-dev.txt
+pytest tests/test_api_regressions.py
+
+# All tests (needs MongoDB running)
 pytest
 
 # Run specific test file

@@ -1,0 +1,24 @@
+/* Phone layer, loaded last. Nothing here applies above 860px except cloud movement. */
+.cl{will-change:transform}
+@keyframes cl-go{from{transform:translate3d(-6vw,0,0)}to{transform:translate3d(16vw,0,0)}}
+.js:not([data-motion=reduced]) .cl{animation:cl-go 24s ease-in-out infinite alternate}
+.scenery-paused .cl{animation-play-state:paused!important}
+.cl-h,.lost .cl{overflow:visible}
+[data-acct]{display:contents}
+button,a,select,summary,label{touch-action:manipulation}
+@media (max-width:860px){
+html{-webkit-text-size-adjust:100%;scroll-padding-top:64px}
+.inp,select,.ed-b textarea,textarea{font-size:16px!important}
+.btn-sm,.chip{min-height:44px}
+.tlink{padding-block:6px}
+.foot a,.foot button,.menu a{min-height:44px;display:inline-flex;align-items:center}
+.top .frame{padding-top:env(safe-area-inset-top);height:calc(64px + env(safe-area-inset-top))}
+.k-toast{bottom:calc(84px + env(safe-area-inset-bottom))!important}
+dialog.dl{max-width:none;width:100%;margin:auto 0 0;border-radius:22px 22px 0 0;padding-bottom:calc(24px + env(safe-area-inset-bottom));max-height:88dvh;overflow:auto}
+.ws.is-kb .p-ed{height:max(180px,calc(var(--left) - 72px))!important;min-height:0!important;scroll-margin-top:62px}.ws.is-kb .ws-g{padding-top:6px!important}.ws.is-kb .rb,.ws.is-kb .rb-f,.ws.is-kb .res,.ws.is-kb .p-brief,.ws.is-kb .p-plan{display:none!important}.ws.is-kb .ed-f{display:none}
+.ws-h{padding-top:env(safe-area-inset-top)!important}.ws-h .btn-sm{min-height:44px}.ws[data-stage=ask] .mini{padding-bottom:calc(14px + env(safe-area-inset-bottom))}
+.p-help .hint{scroll-margin:190px 0 130px}
+.cont{gap:12px}.cos a{min-height:64px}
+}
+@media (max-width:360px){.top .logo span{display:none}.ws-h h1{font-size:1rem}.hero-acts .btn{font-size:.9375rem}}
+@media (hover:none){.btn:hover{background:transparent}.btn-1:hover{background:var(--action)}.hero-acts .btn:not(.btn-1):hover{background:var(--paper)}}
