@@ -26,7 +26,7 @@ export function syncWorkspace({ w, key, id, onStatus = () => {}, onApply = () =>
     if (!alive || dialog) return;
     dialog = document.createElement('dialog'); dialog.className = 'dl'; dialog.setAttribute('aria-labelledby', 'sync-h');
     const when = remote.updated_at ? new Date(remote.updated_at).toLocaleString('en', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : 'earlier';
-    dialog.innerHTML = `<h2 id="sync-h">Two copies of this draft</h2><p>Your account has a different copy, saved ${when}, probably from another tab or device. Choose which to keep. The other stays as a copy you can compare under Revise.</p><pre class="sync-pre" tabindex="0" aria-label="The account copy"></pre><div class="acts"><button class="btn btn-1" type="button" value="mine" data-dialog-close>Keep this browser’s copy</button><button class="btn" type="button" value="theirs" data-dialog-close>Use the account copy</button></div>`;
+    dialog.innerHTML = `<h2 id="sync-h">Two copies of this draft</h2><p>Your account has a different copy, saved ${when}, probably from another tab or device. Choose which to keep. The other stays in this browser as a copy you can compare under Revise in this workspace.</p><pre class="sync-pre" tabindex="0" aria-label="The account copy"></pre><div class="acts"><button class="btn btn-1" type="button" value="mine" data-dialog-close>Keep this browser’s copy</button><button class="btn" type="button" value="theirs" data-dialog-close>Use the account copy</button></div>`;
     $('pre', dialog).textContent = remote.code?.trim() ? remote.code.split('\n').slice(0, 12).join('\n') : (remote.notes || '(no code in the account copy)');
     document.body.append(dialog);
     openDialog(dialog, { onClose: (v) => {
