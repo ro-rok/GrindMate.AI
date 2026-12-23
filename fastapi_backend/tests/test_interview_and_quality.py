@@ -2,7 +2,6 @@
 import json
 from datetime import timedelta
 
-from bson import ObjectId
 
 from app.core.clock import utcnow
 from app.evals import run as evals
