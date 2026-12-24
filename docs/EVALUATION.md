@@ -50,7 +50,7 @@ The real app ran on a local database with one made-up problem: level 1 hint, a c
 explain-back feedback, constraint challenge, edge case ideas, mistake suggestions, an interview reply and the
 retrospective. It found two faults that mocks had not, both fixed and covered by tests:
 
-- Edge case ideas always failed: the model was not told the size limits its reply was checked against.
+- Edge case ideas failed on both tries: the model was not told the size limits its reply was checked against.
 - When Groq could not produce valid JSON, the app said the model might not be available and did not retry.
 
 It also showed weak output that is not fixed: the changed constraint was close to no change, one retrospective
