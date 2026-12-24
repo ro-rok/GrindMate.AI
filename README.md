@@ -14,7 +14,7 @@ you need** here.
 
 GrindMate does not run or judge code, does not use Premium content, and predicts no hiring result.
 
-**Status:** this is not deployed. No model provider has been called live, and no company data is included.
+**Status:** this is not deployed. Only Groq has had a small live check (OpenAI and Anthropic are tested with mocks), and no company data is included.
 See the [feature status](docs/project/FEATURE_STATUS_MATRIX.md).
 
 ## Start

@@ -53,7 +53,8 @@ users, traffic or accuracy figures: there are none.
 - Hardened a FastAPI/MongoDB study app: removed an admin-takeover path and a cross-user cache leak, added
   refresh-token reuse detection, CSRF and rate limiting, with regression tests.
 - Built a server-enforced six-level hint system over Groq, OpenAI and Anthropic adapters with atomic quota
-  reservation and encrypted user keys (provider calls tested with mocks).
+  reservation and encrypted user keys (Groq checked live on a small
+  sample; OpenAI and Anthropic tested with mocks).
 - Designed a staged data import with preview, approval and rollback, and a reversible migration to one
   canonical record per problem.
 - Added offline-friendly draft sync with optimistic concurrency and explicit conflict resolution.

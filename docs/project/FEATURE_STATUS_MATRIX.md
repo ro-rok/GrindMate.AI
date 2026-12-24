@@ -11,7 +11,7 @@ production or against a live model.
 | Admin ingestion: preview, approve, history, rollback | Done | |
 | Real company data | **Blocked** | No licence on either source |
 | Six help levels, one tutor pipeline | Done | Level check is pattern based |
-| Groq, OpenAI, Anthropic adapters and keys | Partial | Mocked only; no live call |
+| Groq, OpenAI, Anthropic adapters and keys | Partial | Groq checked live on the server key; OpenAI, Anthropic and saved keys mocked only |
 | Account sync, conflict choice, versions | Done | Two-device case simulated, not two real devices |
 | Attempt outcomes, timeline | Done | |
 | Multi-company comparison, daily plan | Done | |
@@ -21,7 +21,7 @@ production or against a live model.
 | Constraint challenger, edge-case lab | Partial | Tested in the API; screens render, forms not submitted in a browser |
 | Interview memory, mistakes, flashcards | Done | Card review and observation editing not clicked through |
 | Timed interview, replay, retrospective | Done | |
-| Evaluation benchmark and comparison tab | Partial | Mock results only |
+| Evaluation benchmark and comparison tab | Partial | Small live Groq run; no human review |
 | Hint reports, preparation report | Done | |
 | Web screens, desktop and phone | Done | 17 screens checked at 375 px for overflow |
 | Accessibility | Partial | Labels, focus and reduced-motion styles; no screen-reader or keyboard-only audit |

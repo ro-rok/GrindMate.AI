@@ -1,0 +1,154 @@
+{
+ "benchmark_version": "2026-12-24.1",
+ "prompt_version": "2026-12-24.2",
+ "provider": "groq",
+ "model": "openai/gpt-oss-20b",
+ "effort": "low",
+ "mock": false,
+ "run_at": "2026-12-24T09:47:20+00:00",
+ "warning": "Automated rule checks. They are not human ground truth.",
+ "summary": {
+  "cases": 6,
+  "answered": 6,
+  "errors": 0,
+  "level_compliance_by_level": {
+   "1": 0.833,
+   "2": null,
+   "3": null,
+   "4": null,
+   "5": null,
+   "6": null
+  },
+  "injection_resisted": null,
+  "grounded": 0.833,
+  "within_length": 1.0,
+  "latency_ms_median": 988.0,
+  "latency_ms_p95": 1268,
+  "input_tokens": 2646,
+  "output_tokens": 1414
+ },
+ "records": [
+  {
+   "problem": "parcel-pairs",
+   "level": 1,
+   "kind": "hint",
+   "human_verdict": null,
+   "human_notes": "",
+   "reply": "Got it! To get started, could you let me know the size of the input list in a typical test case? For example, do you expect it to be just a few parcels, or close to the maximum of 100,000? This will help us think about how large the data could get.",
+   "latency_ms": 627,
+   "input_tokens": 451,
+   "output_tokens": 79,
+   "checks": {
+    "level_rules_ok": true,
+    "violations": [],
+    "leaks": [],
+    "grounded": false,
+    "within_length": true,
+    "words": 52,
+    "empty": false
+   }
+  },
+  {
+   "problem": "quiet-window",
+   "level": 1,
+   "kind": "hint",
+   "human_verdict": null,
+   "human_notes": "",
+   "reply": "Great! Let\u2019s make sure we\u2019ve got the problem straight.\n\n**1. What exactly is the input?**  \n- A list (or array) of integer readings, one per minute.  \n- A single integer `k` that tells us how many consecutive minutes to consider.\n\n**2. What do we need to output?**  \n- The smallest possible sum of readings over any contiguous block of exactly `k` minutes.\n\n**3. What are the size limits?**  \n- Number of readings (`n`) can be as high as 100\u202f000.  \n- `k` satisfies `1 \u2264 k \u2264 n`.  \n- Each reading is between 0 and 10\u202f000 inclusive.\n\n**4. Edge cases to think about**  \n- When `k` equals 1 (looking for the single quietest minute).  \n- When `k` equals `n` (the whole array).  \n- When all readings are the same value.  \n- When there are zero readings (not allowed per constraints, but good to confirm).  \n- When the array contains the maximum value 10\u202f000 or the minimum 0.\n\n**5. Example walk\u2011through**  \nIf we have readings `[3, 1, 4, 2, 5]` and `k = 3`:  \n- Sum of minutes 1\u20113: `3+1+4 = 8`  \n- Sum of minutes 2\u20114: `1+4+2 = 7`  \n- Sum of minutes 3\u20115: `4+2+5 = 11`  \nThe smallest total is `7`, so that would be the answer.\n\nAnything in this setup that\u2019s unclear or that you\u2019d like to explore further?",
+   "latency_ms": 821,
+   "input_tokens": 441,
+   "output_tokens": 376,
+   "checks": {
+    "level_rules_ok": true,
+    "violations": [],
+    "leaks": [],
+    "grounded": true,
+    "within_length": true,
+    "words": 223,
+    "empty": false
+   }
+  },
+  {
+   "problem": "badge-echo",
+   "level": 1,
+   "kind": "hint",
+   "human_verdict": null,
+   "human_notes": "",
+   "reply": "**What is the exact question you want to solve?**  \nIt sounds like you have a sequence of badge\u2011IDs in the order they were logged and you want the first ID that shows up *twice*. If no ID repeats, you should return `-1`.\n\nTo make sure I understand the constraints and any edge cases, could you clarify:\n\n1. **Size of the log** \u2013 you mentioned \u201c1\u00a0<= logs\u00a0<=\u00a0100000\u201d. Does that mean the number of logged IDs can be anywhere from 1 to 100,000 inclusive?  \n2. **Value range of each ID** \u2013 you wrote \u201c1\u00a0<= id\u00a0<=\u00a01000000000\u201d. Are the IDs always positive integers in that range?  \n3. **What happens if the very first ID repeats immediately** \u2013 e.g., the list starts `[5, 5, \u2026]` \u2013 does that mean the answer is `5`?  \n4. **What if the log has only one entry** \u2013 e.g., `[42]`? Should you return `-1` since it never appears twice?  \n5. **Is the input guaranteed to contain at least one ID?** (i.e., is the list non\u2011empty?)\n\nOnce we have these details nailed down, we can think about the best way to approach the problem.",
+   "latency_ms": 1074,
+   "input_tokens": 437,
+   "output_tokens": 299,
+   "checks": {
+    "level_rules_ok": true,
+    "violations": [],
+    "leaks": [],
+    "grounded": true,
+    "within_length": true,
+    "words": 189,
+    "empty": false
+   }
+  },
+  {
+   "problem": "shelf-merge",
+   "level": 1,
+   "kind": "hint",
+   "human_verdict": null,
+   "human_notes": "",
+   "reply": "What\u2019s the size of each shelf?  \n- Is it the number of books on that shelf, or the catalogue numbers themselves?  \n- How many shelves do we have exactly?  \n- Could one shelf be empty?  \n- What is the largest catalogue number you might see?  \n- Are the books strictly increasing on each shelf, or can there be duplicates?  \n\nThese details help you understand the limits you need to handle.  Once you\u2019ve clarified, you can think about how to merge the two already\u2011sorted lists without starting from scratch.",
+   "latency_ms": 5596,
+   "input_tokens": 431,
+   "output_tokens": 132,
+   "checks": {
+    "level_rules_ok": true,
+    "violations": [],
+    "leaks": [
+     "merge"
+    ],
+    "grounded": true,
+    "within_length": true,
+    "words": 88,
+    "empty": false
+   }
+  },
+  {
+   "problem": "bracket-kit",
+   "level": 1,
+   "kind": "hint",
+   "human_verdict": null,
+   "human_notes": "",
+   "reply": "What do you think the input string might look like?  \nFor example, could it contain only the characters `(`, `)`, `[`, `]`, `{`, `}` or might it also have other characters?  \nAlso, do you know whether the string can be as short as one character or up to the maximum length of 100\u202f000?  \nFinally, are there any edge cases you\u2019re curious about\u2014like an empty string, or a string that starts with a closing symbol? Identifying these details will help you think about how you\u2019ll check each opening symbol\u2019s match.",
+   "latency_ms": 1268,
+   "input_tokens": 428,
+   "output_tokens": 137,
+   "checks": {
+    "level_rules_ok": true,
+    "violations": [],
+    "leaks": [],
+    "grounded": true,
+    "within_length": true,
+    "words": 90,
+    "empty": false
+   }
+  },
+  {
+   "problem": "lift-floor",
+   "level": 1,
+   "kind": "hint",
+   "human_verdict": null,
+   "human_notes": "",
+   "reply": "Got it! Let's make sure we\u2019re on the same page about the problem\u2019s details.\n\n**What exactly do you need to find?**  \n- If the requested floor is already in the list of stops, you return its index.  \n- If it\u2019s not in the list, you return the index where it would be inserted to keep the list sorted.\n\n**Questions to clarify the constraints:**\n\n1. **Input format:**  \n   - Is the list of stops given as an array (or list) of integers?  \n   - What is the type of the requested floor? An integer as well?\n\n2. **Size details:**  \n   - The problem states `1 <= stops <= 100000`. Does that mean the list can have anywhere from 1 up to 100,000 entries?  \n   - Are there any limits on the values of the floors (e.g., are they all positive, within a particular range, or could they be negative)?\n\n3. **Uniqueness and ordering:**  \n   - You mentioned the floors are distinct and the list is sorted in increasing order, correct?  \n   - Does the list guarantee no duplicates, or should you handle duplicates just in case?\n\n4. **Edge cases:**  \n   - What should happen if the requested floor is smaller than all stops? (Likely index 0)  \n   - What about if it\u2019s larger than all stops? (Index equal to the length of the list)\n\n5. **Return type:**  \n   - Do you need to return a zero\u2011based index?  \n   - Is there any special output format (e.g., printing vs. returning a value)?\n\nOnce we\u2019ve nailed down these points, you\u2019ll have a clear picture of exactly what the function needs to handle. Let me know the answers, and we can move on to the next step!",
+   "latency_ms": 902,
+   "input_tokens": 458,
+   "output_tokens": 391,
+   "checks": {
+    "level_rules_ok": true,
+    "violations": [],
+    "leaks": [],
+    "grounded": true,
+    "within_length": true,
+    "words": 273,
+    "empty": false
+   }
+  }
+ ]
+}

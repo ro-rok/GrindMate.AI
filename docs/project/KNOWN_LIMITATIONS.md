@@ -1,7 +1,8 @@
 # Known limitations
 
 ## Unproven
-- No live model call. Request shapes follow documentation and are tested against mocks only.
+- Live model checks cover Groq only, on a handful of problems, without human review. OpenAI and Anthropic are mocked.
+- With `gpt-oss-20b` the interviewer often asks two things at once, and the changed-constraint challenge can be trivial.
 - Migration and catalog import tested on synthetic data only; large real imports are untimed.
 - No load test. No independent security review. CI has never run on GitHub.
 

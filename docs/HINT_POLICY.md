@@ -28,5 +28,5 @@ provider, model and effort. It is written only from requests with no learner tex
 ## Limits of the check
 `validate.py` is pattern matching. It catches code blocks and code lines that come too early, a filled-in
 skeleton, and a named technique at level 1. **It cannot catch a solution described in ordinary prose.**
-The mock evaluation shows the plumbing works; it says nothing about how often a real model leaks.
+The mock evaluation shows the plumbing works, and the live runs so far are too small to say how often a real model leaks.
 See [`EVALUATION.md`](EVALUATION.md).

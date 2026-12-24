@@ -15,12 +15,13 @@ The test set has since been reorganised, so the counts are not comparable one to
 ## Now
 | Run | Result |
 |---|---|
-| `python -m pytest -q` | 116 passed, 1 warning |
+| `python -m pytest -q` | 118 passed, 1 warning |
 | `node --test` (frontend) | 11 passed |
 | `ruff check --select F app tests scripts set_admin.py` | passed |
 | `pip-audit -r requirements.txt` | no known vulnerabilities |
 | `gitleaks` on each staged commit | no leaks |
 | Mock evaluation, 352 cases | level kept 1.00, injection 1.00, grounded 0.938 (stand-in, not a model) |
+| Live Groq check, about 85 calls, roughly 50,000 tokens | see [`../EVALUATION.md`](../EVALUATION.md) |
 
 ## Browser pass (manual, local, stand-in model)
 Exercised: sign up and in; dashboard; workspace with autosave, level 1 hint, hint report, tutor chat,
@@ -38,4 +39,4 @@ reviewing a flashcard, password recovery, account deletion and progress reset fr
 partly covered by API tests), keyboard-only and screen-reader use, real phones, Safari and Firefox.
 
 ## Not run
-Live model calls of any provider. GitHub Actions. Load or performance tests. Anything against production.
+Live OpenAI or Anthropic calls, or a saved provider key. GitHub Actions. Load or performance tests. Anything against production.

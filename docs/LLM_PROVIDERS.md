@@ -16,7 +16,9 @@ Prices are used only for estimates. Sources: `console.groq.com/docs/models`, `/d
 
 The previous default, `llama-3.1-8b-instant`, is listed by Groq as shut down.
 
-**No provider has been called live by this work.** Adapters are tested against mocked HTTP responses.
+**Live checks:** the Groq adapter and its three free models were called on 2026-12-24 in a small run
+(see [`EVALUATION.md`](EVALUATION.md)). The OpenAI and Anthropic adapters are tested against mocked HTTP
+responses only.
 
 ## Keys and billing
 - A learner may save a key per provider. It is encrypted, masked, and billed to them by the provider.

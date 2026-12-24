@@ -16,7 +16,7 @@ See `../OPERATIONS.md`. A backend test run needs a local MongoDB.
 
 ## Next, in order
 1. Settings and accounts that only the owner can change.
-2. A bounded live Groq evaluation; read the replies; adjust prompts and `validate.py`.
+2. A human reading of the live replies and a wider run; adjust prompts and `validate.py`.
 3. Rehearse the migration on a copy of production, then deploy.
 4. Automated browser tests for: sign in, hint levels, sync conflict, interview, admin import.
 5. Keyboard and screen-reader audit.
