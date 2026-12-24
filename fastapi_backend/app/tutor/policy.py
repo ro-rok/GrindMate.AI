@@ -12,7 +12,7 @@ class Level:
 
 LEVELS = {level.number: level for level in (
     Level(1, "Clarify Constraints",
-          "Help the learner understand the problem: restate it, probe input sizes, edge cases and ambiguities, and walk through the given examples.",
+          "Help the learner understand the problem: restate it, probe input sizes, edge cases and ambiguities, and walk through the examples in the statement. If it gives none, do not present one as given: say that any example you use is your own.",
           "Do not name or suggest any data structure, algorithm, technique or approach. No pseudocode. No code."),
     Level(2, "Identify Pattern",
           "Help the learner notice which family of technique fits, using questions about what the brute force repeats and what would have to be remembered.",

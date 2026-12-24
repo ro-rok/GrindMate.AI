@@ -101,7 +101,7 @@ def outside(monkeypatch):
         if host in ("api.groq.com", "api.openai.com"):
             reply = seen.replies.popleft() if seen.replies else "stub"
             if not isinstance(reply, str):
-                return httpx.Response(reply[0], request=request, headers=reply[1], json={"error": {"message": "secret detail"}})
+                return httpx.Response(reply[0], request=request, headers=reply[1], json=reply[2] if len(reply) > 2 else {"error": {"message": "secret detail"}})
             if host == "api.groq.com":
                 data = {"choices": [{"message": {"content": reply}}], "usage": {"total_tokens": 100}}
             else:

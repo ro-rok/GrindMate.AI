@@ -239,3 +239,26 @@ def test_learning_records_are_removed_with_the_account(person, raw):
     assert ada.delete("/users/me").status_code == 204
     for name in ("attempts", "mistakes", "flashcards", "daily_queues", "review_items", "session_events"):
         assert raw[name].count_documents({"user_id": ObjectId(ada.id)}) == 0, name
+
+
+def test_the_model_is_told_the_limits_its_reply_is_checked_against(person, raw, outside):
+    ids = catalog(raw, "Acme", [("P", "Array", 1, "EASY")])
+    case = {"input": "[]", "why_it_matters": "Empty input", "predicted_output": "0"}
+    too_many = {"cases": [{**case, "input": f"[{n}]"} for n in range(7)]}
+    outside.replies.extend([json.dumps(too_many), json.dumps({"cases": [case]})])
+    assert person().post(f"/questions/{ids['P']}/edge-cases/suggest", json={}).status_code == 201
+    first, second = [r["body"] for r in outside.requests if r["host"] == "api.groq.com"]
+    assert '"maxItems": 4' in first["messages"][0]["content"]
+    assert "cases: List should have at most 4 items" in second["messages"][-1]["content"]
+
+
+def test_a_reply_groq_could_not_form_into_json_is_asked_for_again(person, raw, outside):
+    ids = catalog(raw, "Acme", [("P", "Array", 1, "EASY")])
+    ada, url = person(), f"/questions/{ids['P']}/edge-cases/suggest"
+    refused = (400, {}, {"error": {"code": "json_validate_failed", "failed_generation": "secret detail"}})
+    case = {"input": "[]", "why_it_matters": "Empty input", "predicted_output": "0"}
+    outside.replies.extend([refused, json.dumps({"cases": [case]})])
+    assert ada.post(url, json={}).status_code == 201
+    outside.replies.extend([refused] * 3)
+    r = ada.post(url, json={})
+    assert r.status_code == 502 and "usable answer" in r.json()["detail"] and "secret detail" not in r.text

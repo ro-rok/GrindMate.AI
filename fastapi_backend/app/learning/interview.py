@@ -148,8 +148,10 @@ async def say(db, user, interview_id: str, text: str, code: str, ask_interviewer
         problem = await store.require_problem(db, str(doc["question_id"]))
         tag = prompts.new_tag()
         system = (prompts.system_prompt(1, "interview", tag, None)
-                  + f"\nThis is a timed practice interview, stage: {doc['stage'].replace('_', ' ')}. Ask one short question that "
-                    "tests the candidate's last answer. Do not supply the answer.")
+                  + f"\nThis is a timed practice interview, stage: {doc['stage'].replace('_', ' ')}. Speak as the interviewer, in "
+                    "two or three sentences with no lists. If the candidate asked about the problem, answer from the statement, "
+                    "or say that it does not say. Then ask the single question that best tests their last answer. "
+                    "Do not supply the solution.")
         messages = [{"role": "assistant" if t["role"] == "interviewer" else "user", "content": t["text"][:2000]}
                     for t in doc.get("transcript", [])[-8:]]
         while messages and messages[0]["role"] != "user":

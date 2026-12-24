@@ -9,7 +9,7 @@ from ..catalog.content import statement_parts
 from ..models.question import topics_to_text
 from .policy import LEVELS, MODES
 
-PROMPT_VERSION = "2026-12-24.1"
+PROMPT_VERSION = "2026-12-24.2"
 
 LANGUAGES = {"python", "java", "cpp", "c", "csharp", "javascript", "typescript", "go", "rust", "kotlin", "swift", "ruby", "scala", "php"}
 

@@ -30,7 +30,7 @@ class Result:
 
 
 class ProviderError(Exception):
-    """kind: auth | rate_limit | unavailable | timeout | invalid | refused | truncated"""
+    """kind: auth | rate_limit | unavailable | timeout | invalid | refused | truncated | bad_json"""
 
     MESSAGES = {
         "auth": "The model provider rejected the API key.",
@@ -40,6 +40,7 @@ class ProviderError(Exception):
         "invalid": "The provider refused the request. The model may not be available to this account.",
         "refused": "The model declined to answer this request.",
         "truncated": "The model ran out of room before finishing. Try a lower reasoning effort.",
+        "bad_json": "The model did not give a usable answer. Try again.",
     }
 
     def __init__(self, kind: str, *, retry_after: float | None = None, tokens: int = 0):
@@ -48,7 +49,7 @@ class ProviderError(Exception):
 
     @property
     def retryable(self) -> bool:
-        return self.kind in ("rate_limit", "unavailable")
+        return self.kind in ("rate_limit", "unavailable", "bad_json")
 
 
 def _retry_after(headers) -> float | None:
@@ -68,6 +69,13 @@ def _status_error(status: int, headers) -> ProviderError:
     return ProviderError("invalid")
 
 
+def _error_code(response) -> str | None:
+    try:
+        return response.json()["error"]["code"]
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
 async def _post(url: str, key: str, body: dict) -> dict:
     try:
         async with httpx.AsyncClient(timeout=get_settings().llm_timeout_seconds, follow_redirects=False) as client:
@@ -77,6 +85,9 @@ async def _post(url: str, key: str, body: dict) -> dict:
     except httpx.HTTPError:
         raise ProviderError("unavailable")
     if response.status_code != 200:
+        # Groq's JSON mode reports a reply that was not valid JSON as a bad request. Asking again can work.
+        if response.status_code == 400 and _error_code(response) == "json_validate_failed":
+            raise ProviderError("bad_json")
         raise _status_error(response.status_code, response.headers)
     try:
         return response.json()

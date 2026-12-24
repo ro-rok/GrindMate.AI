@@ -11,14 +11,21 @@ from ..core.errors import AppError
 from . import service
 
 
-def schema_of(model: type[BaseModel]) -> dict:
-    """A strict JSON schema: every field required, nothing extra."""
+LIMITS = ("maxLength", "minLength", "maxItems", "minItems")
+
+
+def schema_of(model: type[BaseModel], limits: bool = False) -> dict:
+    """
+    A strict JSON schema: every field required, nothing extra. Providers' schema modes do not all
+    accept size limits, so those are left out unless asked for. The prompt always carries them,
+    because the reply is checked against them.
+    """
     def strict(node):
         if isinstance(node, dict):
             if node.get("type") == "object" and "properties" in node:
                 node["additionalProperties"] = False
                 node["required"] = list(node["properties"])
-            for key in ("title", "default", "maxLength", "minLength", "maxItems", "minItems"):
+            for key in ("title", "default", *(() if limits else LIMITS)):
                 node.pop(key, None) if not isinstance(node.get(key), dict) else None
             for value in node.values():
                 strict(value)
@@ -41,7 +48,7 @@ def parse(text: str, model: type[BaseModel]) -> BaseModel:
 async def generate(db, user, *, system: str, content: str, model: type[BaseModel], purpose: str, check=None):
     """(validated object, meta). `check(obj)` may return why the object is still not acceptable."""
     schema = schema_of(model)
-    system = f"{system}\nReply with one JSON object and nothing else, matching this JSON schema:\n{json.dumps(schema)}"
+    system = f"{system}\nReply with one JSON object and nothing else, matching this JSON schema:\n{json.dumps(schema_of(model, limits=True))}"
     messages = [{"role": "user", "content": content}]
     selection = service.resolve(user)
     for attempt in (1, 2):
@@ -50,7 +57,10 @@ async def generate(db, user, *, system: str, content: str, model: type[BaseModel
         try:
             obj = parse(result.text, model)
             problem = check(obj) if check else None
-        except (ValueError, ValidationError, RecursionError):
+        except ValidationError as exc:
+            # Field names and rules only: the rejected values are already in the reply above.
+            obj, problem = None, "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()[:5])
+        except (ValueError, RecursionError):
             obj, problem = None, "it was not the JSON asked for"
         if not problem:
             return obj, meta
