@@ -26,7 +26,8 @@ INDEXES: dict[str, list[tuple]] = {
     "throttles": [([("key", UP)], {"unique": True}), _ttl("idx_throttles_ttl")],
     # catalog
     "companies": [([("slug", UP)], {}), ([("name", UP)], {})],
-    "problems": [([("slug", UP)], {"unique": True}), ([("legacy_question_ids", UP)], {}), ([("patterns", UP)], {})],
+    "problems": [([("slug", UP)], {"unique": True}), ([("legacy_question_ids", UP)], {}), ([("patterns", UP)], {}),
+                 ([("leetcode_id", UP)], {"sparse": True})],
     "associations": [
         ([("company_id", UP), ("problem_id", UP), ("timeframe", UP)], {"unique": True}),
         ([("company_id", UP), ("active", UP), ("timeframe", UP)], {}),

@@ -1,7 +1,7 @@
 // Preparing for particular companies, and what to do today.
 import { $, $$, esc, announce, toast } from '../../lib/ui.js';
 import * as api from '../../assets/js/api.js';
-import { page, keep, num, pl } from './page.js';
+import { page, keep, num, pl, dataLine } from './page.js';
 import { work } from './model.js';
 import { E, need, hard, forms, head, select, input, empty, day, diffTag } from './kit.js';
 
@@ -58,10 +58,10 @@ ${d.overlap.length ? `<h2 style="margin:40px 0 4px">Overlap</h2><p class="muted"
 <h2 style="margin:40px 0 4px">Where to start</h2><p class="muted">${esc(d.note)}</p><ol class="rows">${d.problems.map((p) => `<li class="${p.solved ? 'is-done' : ''}"><div><a class="row-t" href="#/focus/${E(p.id)}">${esc(p.title)}</a><p class="small muted">${p.solved ? 'Solved. ' : ''}${diffTag(p.difficulty)} ${esc(p.topics || '')}</p><p class="small">${esc(p.why)}</p><details><summary class="tlink">Place in each list</summary><ul class="md">${p.listed_by.map((b) => `<li>${esc(b.company)}: higher than ${Math.round(b.place * 100)}% of that list</li>`).join('')}</ul></details></div><b class="cov" aria-label="On ${p.coverage} of ${d.companies.length} lists">${p.coverage}/${d.companies.length}</b></li>`).join('')}</ol>${d.total_problems > d.problems.length ? `<p class="muted">The first ${d.problems.length} of ${num(d.total_problems)} are shown.</p>` : ''}`;
 };
 export const compare = page({ title: 'Compare companies', nav: 'companies',
-  async load() { need(); return { all: await companyList() }; },
-  view(ctx, { all }) {
+  async load() { need(); const [all, info] = await Promise.all([companyList(), keep('catalog', 5 * 60e3, api.companies.status).catch(() => null)]); return { all, info }; },
+  view(ctx, { all, info }) {
     const w = work(), saved = w.store.get('compare') || { companies: [], timeframe: 'all_time', difficulty: '' };
-    return { title: 'Compare companies', html: `<div class="frame pgx"><p style="margin-bottom:8px"><a class="tlink" href="#/companies">Companies</a></p>${head('Compare companies', 'See what several companies share, and what only one of them asks.')}<form data-f="compare" class="narrow" novalidate>${pickerHTML('cc', all)}<div class="pair">${select('ct', 'timeframe', 'Asked in', [['all_time', 'All time'], ['30_days', '30 days'], ['60_days', '3 months'], ['90_days', '6 months'], ['more_than_six_months', 'Over 6 months']], saved.timeframe)}${select('cd', 'difficulty', 'Difficulty', [['', 'Any'], ['EASY', 'Easy'], ['MEDIUM', 'Medium'], ['HARD', 'Hard']], saved.difficulty)}</div><div class="acts" style="margin-top:16px"><button class="btn btn-1" type="submit">Compare</button></div></form><div data-out aria-live="polite"></div></div>`,
+    return { title: 'Compare companies', html: `<div class="frame pgx"><p style="margin-bottom:8px"><a class="tlink" href="#/companies">Companies</a></p>${head('Compare companies', 'See what several companies share, and what only one of them asks.')}${dataLine(info)}<form data-f="compare" class="narrow" novalidate>${pickerHTML('cc', all)}<div class="pair">${select('ct', 'timeframe', 'Asked in', [['all_time', 'All time'], ['30_days', '30 days'], ['60_days', '3 months'], ['90_days', '6 months'], ['more_than_six_months', 'Over 6 months']], saved.timeframe)}${select('cd', 'difficulty', 'Difficulty', [['', 'Any'], ['EASY', 'Easy'], ['MEDIUM', 'Medium'], ['HARD', 'Hard']], saved.difficulty)}</div><div class="acts" style="margin-top:16px"><button class="btn btn-1" type="submit">Compare</button></div></form><div data-out aria-live="polite"></div></div>`,
       mount(root) {
         const chosen = picker(root, all, saved.companies), out = $('[data-out]', root);
         const run = async (v) => { const companies = chosen(); if (!companies.length) return toast('Add at least one company.'); w.store.set('compare', { companies, timeframe: v.timeframe, difficulty: v.difficulty }); const d = await api.prep.companies({ companies, timeframe: v.timeframe, difficulty: v.difficulty, limit: 60 }); out.innerHTML = results(d); announce(`${d.total_problems} questions across ${d.companies.length} companies.`); };

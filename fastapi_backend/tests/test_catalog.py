@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 
 from bson import ObjectId
 
-from app.catalog import migrate, parse, source
+from app.catalog import migrate, parse, sources
 from app.db import get_database
 
 HEADER = "Difficulty,Title,Frequency,Acceptance Rate,Link,Topics\n"
@@ -16,7 +16,7 @@ def line(name, frequency=50, difficulty="EASY", topics="Array"):
 
 def upload(admin, rows, company="Initech", timeframe="all_time", **extra):
     body = {"format": "csv", "content": HEADER + "".join(rows), "company": company, "timeframe": timeframe,
-            "source_name": "synthetic", "snapshot_date": "2026-07-12", **extra}
+            "source_name": "synthetic", "license": "Made up for this test", "snapshot_date": "2026-07-12", **extra}
     r = admin.post("/api/admin/catalog/imports", json=body)
     assert r.status_code == 200, r.text
     return r.json()
@@ -141,7 +141,7 @@ def test_the_source_archive_is_read_in_memory_and_ignores_other_paths():
             info = tarfile.TarInfo(name)
             info.size = len(data)
             archive.addfile(info, io.BytesIO(data))
-    rows, errors = source.rows_from_archive(buffer.getvalue())
+    rows, errors = sources.rows_from_archive(buffer.getvalue())
     assert [(r["company"], r["timeframe"]) for r in rows] == [("Initech", "all_time")] and errors == []
 
 

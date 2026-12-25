@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
 
 from ..auth import AdminUser
-from ..catalog import imports, parse, source, store
+from ..catalog import imports, parse, sources, store
 from ..catalog.identity import DIFFICULTIES, TIMEFRAMES, as_percent, company_slug
 from ..core.clock import aware, utcnow
 from ..core.errors import AppError, oid
@@ -30,13 +30,19 @@ class Upload(BaseModel):
     timeframe: str = Field(default="", max_length=40)
     source_name: str = Field(default="", max_length=120)
     source_url: str = Field(default="", max_length=300)
-    license: str = Field(default="", max_length=200)
+    license: str = Field(min_length=3, max_length=200)  # what allows this data to be used here
     snapshot_date: str | None = None
     partial: bool = False
 
 
 class FetchRequest(BaseModel):
     company: str | None = Field(default=None, max_length=80)
+    source_id: str | None = Field(default=None, max_length=40)
+    force: bool = False
+
+
+class Decision(BaseModel):
+    confirm: bool = False
 
 
 class PasteList(BaseModel):
@@ -65,7 +71,8 @@ async def audit(db, admin, action: str, metadata: dict, request: Request) -> Non
 
 def snapshot_public(s: dict) -> dict:
     keys = ("status", "source_name", "source_url", "license", "snapshot_date", "row_count", "duplicate_count",
-            "error_count", "created_at", "activated_at", "rolled_back_at", "kind", "partial")
+            "error_count", "created_at", "activated_at", "rolled_back_at", "kind", "partial", "complete", "source_id",
+            "commit", "permission", "retrieved_at", "pruned")
     return {"id": str(s["_id"]), **{k: s.get(k) for k in keys}}
 
 
@@ -83,11 +90,15 @@ async def catalog_status(admin: AdminUser, db=Depends(get_database)):
     return await imports.status(db)
 
 
-@router.get("/catalog/check-update")
-async def check_update(admin: AdminUser, db=Depends(get_database)):
-    head = await source.latest_commit()
-    active = await db["dataset_snapshots"].find_one({"status": "active", "source_url": {"$regex": re.escape(head["sha"])}})
-    return {**head, "already_imported": bool(active)}
+@router.get("/catalog/sources")
+async def list_sources(admin: AdminUser, db=Depends(get_database)):
+    return {"sources": await sources.overview(db)}
+
+
+@router.post("/catalog/sources/{source_id}/check")
+async def check_source(source_id: str, admin: AdminUser, db=Depends(get_database)):
+    await sources.check(db, sources.require_approved(source_id))
+    return {"sources": await sources.overview(db)}
 
 
 @router.get("/catalog/imports")
@@ -107,11 +118,23 @@ async def upload(body: Upload, admin: AdminUser, request: Request, db=Depends(ge
 
 @router.post("/catalog/fetch-source")
 async def fetch_source(body: FetchRequest, admin: AdminUser, request: Request, db=Depends(get_database)):
-    head = await source.latest_commit()
-    rows, errors = source.rows_from_archive(await source.download(head["sha"]), body.company)
-    return await _staged(db, admin, request, rows, errors, {
-        "source_name": head["repo"], "source_url": f"https://github.com/{head['repo']}/tree/{head['sha']}",
-        "license": "No licence stated by the source", "snapshot_date": head["date"]})
+    snapshot, head = await sources.fetch(db, body.source_id, body.company, str(admin.id), body.force)
+    if not snapshot:
+        return {"current": True, "snapshot_date": head["date"], "import": None, "counts": {}}
+    preview = await imports.preview(db, snapshot) if snapshot["status"] == "pending" else {"counts": {}}
+    await audit(db, admin, "import_preview", {"import_id": str(snapshot["_id"]), **preview["counts"]}, request)
+    return {"import": snapshot_public(snapshot), **preview}
+
+
+@router.get("/catalog/imports/{older_id}/compare/{newer_id}")
+async def compare_imports(older_id: str, newer_id: str, admin: AdminUser, db=Depends(get_database)):
+    pair = []
+    for value in (older_id, newer_id):
+        snapshot = await db["dataset_snapshots"].find_one({"_id": oid(value)})
+        if not snapshot:
+            raise AppError(404, "Import not found")
+        pair.append(snapshot)
+    return {"older": snapshot_public(pair[0]), "newer": snapshot_public(pair[1]), "changes": await imports.compare(db, *pair)}
 
 
 @router.get("/catalog/imports/{import_id}")
@@ -124,10 +147,11 @@ async def show_import(import_id: str, admin: AdminUser, db=Depends(get_database)
 
 
 @router.post("/catalog/imports/{import_id}/{action}")
-async def decide(import_id: str, action: str, admin: AdminUser, request: Request, db=Depends(get_database)):
+async def decide(import_id: str, action: str, admin: AdminUser, request: Request, body: Decision | None = None,
+                 db=Depends(get_database)):
     snapshot_id = oid(import_id)
     if action == "activate":
-        snapshot = await imports.activate(db, snapshot_id, str(admin.id))
+        snapshot = await imports.activate(db, snapshot_id, str(admin.id), bool(body and body.confirm))
     elif action == "rollback":
         snapshot = await imports.rollback(db, snapshot_id, str(admin.id))
     elif action == "reject":
@@ -174,7 +198,7 @@ async def _paste(db, admin, request, raw, company, timeframe, label, commit, exc
               "would_update": c.get("changed_problems", 0) + c.get("modified", 0), "would_skip": c.get("unchanged", 0),
               "invalid": snapshot["error_count"]}
     if commit:
-        await imports.activate(db, snapshot["_id"], str(admin.id))
+        await imports.activate(db, snapshot["_id"], str(admin.id), confirm=True)
         counts = {"created": counts["would_create"], "updated": counts["would_update"], "skipped": counts["would_skip"],
                   "invalid": counts["invalid"]}
     await audit(db, admin, "import_commit" if commit else "import_preview", {"import_id": str(snapshot["_id"]), **counts}, request)
@@ -206,7 +230,7 @@ async def refresh_company(company_id: str, admin: AdminUser, request: Request, d
     company = await store.require_company(db, company_id)
     out = await fetch_source(FetchRequest(company=company["name"]), admin, request, db)
     return {"company_id": str(company["_id"]), "company_name": company["name"], "import": out["import"],
-            "counts": out["counts"], "needs_approval": out["import"]["status"] == "pending"}
+            "counts": out["counts"], "needs_approval": bool(out["import"]) and out["import"]["status"] == "pending"}
 
 
 @router.post("/companies/populate-all")
@@ -215,7 +239,7 @@ async def populate_all(admin: AdminUser, request: Request, db=Depends(get_databa
     out = await fetch_source(FetchRequest(), admin, request, db)
     total = await db["companies"].count_documents({})
     return {"total_companies": total, "completed": 0, "failed": 0, "results": [], "import": out["import"],
-            "counts": out["counts"], "needs_approval": out["import"]["status"] == "pending"}
+            "counts": out["counts"], "needs_approval": bool(out["import"]) and out["import"]["status"] == "pending"}
 
 
 # ---- corrections ----
@@ -278,7 +302,9 @@ async def edit_problem(problem_ref: str, body: ProblemEdit, admin: AdminUser, re
         return {"success": True, "question": _problem_row(problem, links)}
     await db["problems"].update_one({"_id": problem["_id"]}, {"$set": {**changes, "admin_edited": sorted(edited), "updated_at": utcnow()}})
     if link_changes:
-        await db["associations"].update_many({"problem_id": problem["_id"]}, {"$set": {**link_changes, "updated_at": utcnow()}})
+        await db["associations"].update_many(  # remembered, so that the next import does not undo it
+            {"problem_id": problem["_id"]},
+            {"$set": {**link_changes, "updated_at": utcnow()}, "$addToSet": {"admin_edited": {"$each": sorted(link_changes)}}})
     await audit(db, admin, "question_edit", {"problem_id": str(problem["_id"]), "fields": sorted({*changes, *link_changes})}, request)
     fresh = await db["problems"].find_one({"_id": problem["_id"]})
     links = [a async for a in db["associations"].find({"problem_id": problem["_id"], "active": True})]

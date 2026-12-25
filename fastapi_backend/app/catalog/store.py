@@ -6,6 +6,7 @@ from bson import ObjectId
 from ..core.clock import utcnow
 from ..core.errors import AppError
 from ..models.question import topics_to_text
+from . import imports
 from .identity import company_slug
 
 
@@ -42,7 +43,7 @@ async def require_company(db, ref: str) -> dict:
     return company
 
 
-def row_of(problem: dict, link: dict | None = None) -> dict:
+def row_of(problem: dict, link: dict | None = None, *, latest=None, companies: int = 0) -> dict:
     """What the web app receives. `id` is the canonical problem, so progress is shared across companies."""
     link = link or {}
     return {
@@ -60,6 +61,9 @@ def row_of(problem: dict, link: dict | None = None) -> dict:
         "company_id": str(link["company_id"]) if link.get("company_id") else None,
         "source": problem.get("source", "import"),
         "updated_at": link.get("updated_at") or problem.get("updated_at"),
+        "added_at": link.get("created_at"),
+        "new": latest is not None and link.get("new_in") == latest,
+        "companies": companies,  # how many companies list this problem
     }
 
 
@@ -78,12 +82,15 @@ async def company_rows(db, company_id: ObjectId, *, timeframe=None, difficulty=N
     problems = await problems_by_id(db, {a["problem_id"] for a in links})
     wanted_topics = [t.strip().lower() for t in (topics or "").split(",") if t.strip()]
     wanted_patterns = {p.strip() for p in (patterns or "").split(",") if p.strip()}
+    live = await imports.current(db)
+    latest = live["_id"] if live else None
+    counts = await company_counts(db, list(problems))
     rows = []
     for a in links:
         p = problems.get(a["problem_id"])
         if not p or p.get("removed"):
             continue
-        row = row_of(p, a)
+        row = row_of(p, a, latest=latest, companies=counts.get(p["_id"], 0))
         if difficulty and row["difficulty"] != difficulty.upper():
             continue
         if wanted_topics and not any(t in row["topics"].lower() for t in wanted_topics):
@@ -95,6 +102,12 @@ async def company_rows(db, company_id: ObjectId, *, timeframe=None, difficulty=N
         rows.append(row)
     rows.sort(key=lambda r: (-r["frequency"], r["title"], r["timeframe"] or ""))
     return rows
+
+
+async def company_counts(db, problem_ids: list) -> dict:
+    pipeline = [{"$match": {"problem_id": {"$in": problem_ids}, "active": True}},
+                {"$group": {"_id": "$problem_id", "companies": {"$addToSet": "$company_id"}}}]
+    return {d["_id"]: len(d["companies"]) async for d in db["associations"].aggregate(pipeline)}
 
 
 async def solved_ids(db, user_id) -> set[str]:

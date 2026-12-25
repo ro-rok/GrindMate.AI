@@ -139,3 +139,8 @@ textarea.mono{font-family:var(--mono);font-size:.875rem}
 }
 .cols .stt{grid-template-columns:repeat(3,1fr);gap:20px 0;margin-bottom:28px}
 @media (max-width:600px){.cols .stt{grid-template-columns:1fr 1fr}}
+
+/* company data: where it came from, what is new, periods with nothing in them */
+.data-line{margin-top:6px}
+.qrs .new{margin-left:8px;padding:1px 7px;border:1px solid var(--ctl);border-radius:var(--pill);font-size:.75rem;font-weight:500;vertical-align:1px}
+.chip:disabled{opacity:.45;cursor:default;background:none}

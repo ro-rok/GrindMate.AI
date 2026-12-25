@@ -30,3 +30,11 @@ export const confirmBox = (id, h, p, yes, inner = '') => `<dialog class="dl" id=
 export const num = (n) => Number(n || 0).toLocaleString('en');
 export const pl = (n, w) => `${num(n)} ${w}${n === 1 ? '' : 's'}`;
 export const NO_LIMIT = 900000;
+export const dataDay = (iso) => new Date(`${String(iso).slice(0, 10)}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+/** Where the company lists came from and how old they are. Nothing to say until an import is live. */
+export function dataLine(status) {
+  const a = status?.active; if (!a) return '';
+  const name = a.source_url?.startsWith('https://') ? `<a class="tlink" href="${esc(a.source_url)}" target="_blank" rel="noopener noreferrer">${esc(a.source_name)}</a>` : esc(a.source_name);
+  const age = status.freshness === 'aging' || status.freshness === 'old' ? ` That is ${num(status.age_days)} days ago.` : '';
+  return `<p class="small muted data-line">Company lists from ${name}${a.snapshot_date ? `, dated ${dataDay(a.snapshot_date)}` : ', date unknown'}.${age} They are community reports, not live interview data.</p>`;
+}

@@ -46,7 +46,7 @@ class Settings(BaseSettings):
 
     # Problem text is fetched from LeetCode's public GraphQL endpoint and cached.
     leetcode_content_fetch: bool = True
-    dataset_source_repo: str = "liquidslr/leetcode-company-wise-problems"  # empty turns fetching off
+    dataset_sources: str = ""  # JSON list; a source needs a "permission" note before anything is fetched
     dataset_dir: str = ""
     snapshot_retention_days: int = 180
     tutor_retention_days: int = 90

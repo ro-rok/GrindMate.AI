@@ -46,3 +46,9 @@ test('a form submitted before the script loads never puts its fields in the addr
     }
   }
 });
+
+test('no markup relies on an inline event handler, which the content security policy blocks', () => {
+  for (const f of files.filter((x) => /\.(m?js|html)$/.test(x))) {
+    assert.doesNotMatch(fs.readFileSync(f, 'utf8'), /\son(submit|click|change|input|load|error|toggle|keydown)=["']/, path.relative(dist, f));
+  }
+});

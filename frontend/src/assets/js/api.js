@@ -66,6 +66,7 @@ export const auth = {
 export const server = { ping: () => send('GET', '/ping', { timeout: 15e3 }), health: () => send('GET', '/health') };
 export const companies = {
   list: () => get('/companies'), one: (id) => get(`/companies/${E(id)}`), topics: (id) => get(`/companies/${E(id)}/topics`),
+  status: () => get('/catalog/status'),
   hasQuestions: (id) => get(`/companies/${E(id)}/questions.json`, { limit: 1, sort: 'recency' }).then((r) => (Array.isArray(r) ? r.length : r?.questions?.length || 0) > 0)
 };
 export const questions = {
@@ -101,8 +102,8 @@ export const account = {
 const A = '/api/admin';
 export const admin = {
   dashboard: () => get('/analytics/admin/dashboard'), addSlugs: () => post(`${A}/migrate/slugs`), refreshCompany: (id) => post(`${A}/companies/${E(id)}/refresh`, {}, { timeout: 120e3 }), populateAll: () => post(`${A}/companies/populate-all`, {}, { timeout: 600e3 }),
-  catalog: () => get(`${A}/catalog/status`), checkUpdate: () => get(`${A}/catalog/check-update`, null, { timeout: 60e3 }), imports: () => get(`${A}/catalog/imports`), importDetail: (id) => get(`${A}/catalog/imports/${E(id)}`, null, { timeout: 120e3 }),
-  upload: (b) => post(`${A}/catalog/imports`, b, { timeout: 300e3 }), fetchSource: (company) => post(`${A}/catalog/fetch-source`, { company: company || null }, { timeout: 600e3 }), decide: (id, action) => post(`${A}/catalog/imports/${E(id)}/${action}`, {}, { timeout: 600e3 }),
+  catalog: () => get(`${A}/catalog/status`), sources: () => get(`${A}/catalog/sources`, null, { timeout: 60e3 }), checkSource: (id) => post(`${A}/catalog/sources/${E(id)}/check`, {}, { timeout: 60e3 }), compareImports: (a, b) => get(`${A}/catalog/imports/${E(a)}/compare/${E(b)}`, null, { timeout: 120e3 }), imports: () => get(`${A}/catalog/imports`), importDetail: (id) => get(`${A}/catalog/imports/${E(id)}`, null, { timeout: 120e3 }),
+  upload: (b) => post(`${A}/catalog/imports`, b, { timeout: 300e3 }), fetchSource: (company, source) => post(`${A}/catalog/fetch-source`, { company: company || null, source_id: source || null }, { timeout: 600e3 }), decide: (id, action, confirm) => post(`${A}/catalog/imports/${E(id)}/${action}`, { confirm: Boolean(confirm) }, { timeout: 600e3 }),
   feedback: (status) => get(`${A}/feedback`, { status }), setFeedback: (id, status) => patch(`${A}/feedback/${E(id)}`, { status }), benchmark: () => get(`${A}/evals/benchmark`), compare: (b) => post(`${A}/evals/compare`, b, { timeout: 300e3 }),
   importQuestions: (step, raw, list) => post(`${A}/import/graphql-dump/${step}`, { raw, list_name: list, source: 'leetcode_favorites' }, { timeout: 120e3 }),
   importCompany: (step, raw, company, timeframe, skipSolved) => post(`${A}/import/graphql-dump/company-${step}`, { raw, company_id: company, timeframe, exclude_solved: skipSolved }, { timeout: 120e3 }),
