@@ -2,6 +2,12 @@
 
 **Status: built and rehearsed on invented data. Not run on production or on a copy of it.**
 
+## Local load of the real lists (2026-12-25)
+At the owner's instruction, commit `fd80a9a` of the upstream (data of 20 December 2026) was imported into the local
+database `leetcode_tracker_development`, which was empty: 424 companies, 3,393 problems, 34,192 entries, no
+errors or duplicates. Read back against the CSV files: none missing, none extra, no frequency differs. 46 company
+folders hold only headers and create no company. This was a first load, not a migration of existing records.
+
 ## What moves
 1. **Layout** (once): one question document per company and period becomes one `problems` document per problem,
    with `associations` for company and period. `python -m app.catalog.migrate` (`--apply`, `--rollback`).

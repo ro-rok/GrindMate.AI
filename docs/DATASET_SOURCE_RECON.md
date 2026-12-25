@@ -1,8 +1,9 @@
 # Dataset source recon (checked 2026-12-25)
 
 ## Conclusion
-**No source offers an authorised bulk export, so no real company data has been imported into any database.**
-The import path is built and tested with invented data. It is ready for a file whose owner allows the use.
+**No source states a licence or offers an authorised bulk export.** The import path was built and tested with
+invented data. Later on 2026-12-25 the owner asked for the upstream repository to be loaded into a local
+development database, and it was. No company data is in any other database, in this repository or in the package.
 
 ## Companywise (companywise.in)
 Pages read: the home page, `/about`, `/robots.txt` and part of `/sitemap.xml`. Terms or privacy pages are not
