@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { launch, sleep } from './chrome.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..'), backend = path.join(root, '..', 'fastapi_backend');
-const API = 'http://localhost:8765', WEB = 'http://localhost:5175', MONGO = process.env.MONGODB_TEST_URI || 'mongodb://127.0.0.1:27027';
+const API_PORT = process.env.E2E_API_PORT || '8765', WEB_PORT = process.env.E2E_WEB_PORT || '5175';
+const API = `http://localhost:${API_PORT}`, WEB = `http://localhost:${WEB_PORT}`, MONGO = process.env.MONGODB_TEST_URI || 'mongodb://127.0.0.1:27027';
 const EMAIL = 'e2e@example.com', PASS = 'correct horse', NEW_PASS = 'battery staple 9';
 
 const servers = [];
@@ -86,6 +87,34 @@ journey('flashcard and mistake notebook', async (p) => {
   await p.fill('[data-f=mistake] [name=title]', 'Forgot the empty input');
   await p.click('[data-f=mistake] [type=submit]');
   await p.see('Forgot the empty input');
+
+  // search the notebook, then correct what was written
+  await p.fill('[data-f=mistake] [name=title]', 'Off by one in the window');
+  await p.click('[data-f=mistake] [type=submit]');
+  await p.until('both mistakes', () => document.querySelectorAll('[data-mistake]').length === 2);
+  const shown = () => p.run(() => [...document.querySelectorAll('[data-mistake]')].filter((li) => li.getClientRects().length).map((li) => li.querySelector('b').textContent));
+  await p.fill('[data-find-input]', 'empty INPUT');
+  ok(String(await shown()) === 'Forgot the empty input', `search showed ${await shown()}`);
+  await p.fill('[data-find-input]', 'nothing like this');
+  await p.see('No mistake matches that');
+  await p.fill('[data-find-input]', 'window');
+  await p.click('[data-mistake]:not([hidden]) .edit summary');
+  await p.fill('[data-mistake]:not([hidden]) [data-f=editm] [name=title]', 'Window ran past the end');
+  await p.fill('[data-mistake]:not([hidden]) [data-f=editm] [name=correction]', 'Check the right edge first.');
+  await p.click('[data-mistake]:not([hidden]) [data-f=editm] [type=submit]');
+  await p.see('Instead: Check the right edge first.');
+  ok(await p.run(() => document.querySelector('[data-find-input]').value === 'window'), 'the search was lost on saving');
+  const saved = await api(p, `(api) => api.memory.mistakes().then((d) => d.mistakes.map((m) => m.title).sort().join('|'))`);
+  ok(saved === 'Forgot the empty input|Window ran past the end', `saved mistakes: ${saved}`);
+
+  await p.route('#/revise?at=cards');
+  await p.click('[data-card] .edit summary');
+  await p.fill('[data-f=editc] [name=back]', 'When the original positions matter.');
+  await p.click('[data-f=editc] [type=submit]');
+  await p.see('Card saved');
+  const back = await api(p, `(api) => api.memory.cards().then((d) => [...d.due, ...d.later].map((c) => c.back).join('|'))`);
+  ok(back === 'When the original positions matter.', `saved card: ${back}`);
+
   await p.route('#/revise?at=due');
   await p.click('[data-flip]');
   await p.click('[data-grade=good]');
@@ -235,9 +264,10 @@ journey('reset progress, then delete the account', async (p) => {
 
 let failed = 0, browser;
 try {
+  for (const url of [API, WEB]) if (await fetch(url).then(() => true, () => false)) throw new Error(`Something is already serving ${url}. Stop it, or set E2E_API_PORT and E2E_WEB_PORT.`);
   execFileSync(process.execPath, ['build.mjs'], { cwd: root, env: { ...process.env, VITE_API_URL: API }, stdio: 'ignore' });
-  start(process.env.PYTHON || 'python3', ['-m', 'scripts.demo_server', '--port', '8765', '--web', WEB, '--uri', MONGO], backend);
-  start(process.execPath, ['serve.mjs', '5175'], root);
+  start(process.env.PYTHON || 'python3', ['-m', 'scripts.demo_server', '--port', API_PORT, '--web', WEB, '--uri', MONGO], backend);
+  start(process.execPath, ['serve.mjs', WEB_PORT], root);
   await up(`${API}/health`); await up(WEB);
   browser = await launch();
   const page = await browser.open(WEB);

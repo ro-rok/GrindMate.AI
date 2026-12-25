@@ -120,6 +120,9 @@ textarea.mono{font-family:var(--mono);font-size:.875rem}
 .flash .back{margin-top:10px;padding-top:10px;border-top:1px dashed var(--ctl)}
 .flash{flex-direction:column}
 .inline{display:flex;gap:8px;margin-top:10px;max-width:520px}
+.rows>li[hidden]{display:none}
+.inp.find{width:100%;max-width:520px;margin-top:16px}
+.edit{margin-top:8px}.edit summary{cursor:pointer;width:fit-content}.rows>li>div:has(>.edit){align-self:stretch}.edit form{margin-top:10px;max-width:520px}.edit .inp{width:100%}.edit .acts{margin-top:12px}
 .inp.inp-sm{width:auto;min-height:36px;padding:4px 10px}
 .key{margin-top:8px}
 .first{margin-bottom:12px;padding:10px 14px;border-radius:var(--r2);background:var(--wash);max-height:130px;overflow:auto}

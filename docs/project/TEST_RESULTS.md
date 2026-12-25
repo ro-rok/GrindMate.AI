@@ -39,7 +39,9 @@ reviewing a flashcard, password recovery, account deletion and progress reset fr
 partly covered by API tests), keyboard-only and screen-reader use, real phones, Safari and Firefox.
 
 ## End-to-end journeys (2026-12-25)
-`npm run e2e`: 15 of 15 passed, twice in a row. Headless Chrome, invented data, stand-in model. Covers sign up,
+`npm run e2e`: 15 of 15 passed, last run after mistake search, mistake editing and card editing were added. The
+test ports can be changed with `E2E_API_PORT` and `E2E_WEB_PORT`; the runner stops if one is already in use.
+Earlier it had passed twice in a row. Headless Chrome, invented data, stand-in model. Covers sign up,
 data date and new marks, drafts, the six help levels and a refused skip, tutor, sync conflict, finishing,
 flashcards and mistakes, practice forms, timed interview, settings and own key, 12 screens at 375 px with every
 control named, keyboard focus and a dialog, admin import and catalog, password reset, progress reset, account

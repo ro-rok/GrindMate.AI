@@ -136,7 +136,7 @@ export const practice = {
 export const memory = {
   observations: () => get('/memory/observations'), editObservation: (id, b) => patch(`/memory/observations/${E(id)}`, b),
   mistakes: () => get('/memory/mistakes'), addMistake: (b) => post('/memory/mistakes', b), suggestMistakes: (qid) => post(`/questions/${E(qid)}/mistakes/suggest`, {}, SLOW), editMistake: (id, b) => patch(`/memory/mistakes/${E(id)}`, b), removeMistake: (id) => del(`/memory/mistakes/${E(id)}`),
-  cards: () => get('/memory/flashcards'), addCard: (b) => post('/memory/flashcards', b), cardFrom: (mistake) => post(`/memory/mistakes/${E(mistake)}/flashcard`), reviewCard: (id, result) => post(`/memory/flashcards/${E(id)}/review`, { result }), removeCard: (id) => del(`/memory/flashcards/${E(id)}`)
+  cards: () => get('/memory/flashcards'), addCard: (b) => post('/memory/flashcards', b), cardFrom: (mistake) => post(`/memory/mistakes/${E(mistake)}/flashcard`), editCard: (id, b) => patch(`/memory/flashcards/${E(id)}`, b), reviewCard: (id, result) => post(`/memory/flashcards/${E(id)}/review`, { result }), removeCard: (id) => del(`/memory/flashcards/${E(id)}`)
 };
 export const interviews = {
   list: () => get('/interviews'), start: (b) => post('/interviews', b, SLOW), get: (id) => get(`/interviews/${E(id)}`), advance: (id, from) => post(`/interviews/${E(id)}/advance`, { from_stage: from }),
