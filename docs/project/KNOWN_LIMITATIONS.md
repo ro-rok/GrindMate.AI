@@ -3,8 +3,8 @@
 ## Unproven
 - Live model checks cover Groq only, on a handful of problems, without human review. OpenAI and Anthropic are mocked.
 - With `gpt-oss-20b` the interviewer often asks two things at once, and the changed-constraint challenge can be trivial.
-- Migration and catalog import tested on synthetic data only; timings are local, not from a hosted database.
-- Company data is loaded only in a local development database, at the owner's instruction; no source grants a licence.
+- The migration and import have run once on the owner's hosted database. Rollback was rehearsed on synthetic data only.
+- Company data is in the owner's local and hosted databases, at the owner's instruction; no source grants a licence.
 - A whole-catalog import also retires migrated entries it lacks, including lists pasted before the upgrade.
 - No load test. No independent security review. CI has never run on GitHub.
 

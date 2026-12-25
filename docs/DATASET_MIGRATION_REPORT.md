@@ -8,6 +8,17 @@ database `leetcode_tracker_development`, which was empty: 424 companies, 3,393 p
 errors or duplicates. Read back against the CSV files: none missing, none extra, no frequency differs. 46 company
 folders hold only headers and create no company. This was a first load, not a migration of existing records.
 
+## Hosted database (2026-12-25)
+At the owner's instruction the existing hosted database was backed up, the upgrade was rehearsed on a local copy of
+that backup, and then run on the hosted database. The lists were imported with `--partial`, so no existing entry was
+hidden: 1,472 problems and 26,160 entries added, 8,032 updated, none retired. Afterwards users, question rows and
+companies were unchanged, every learner record was still reachable, and solved marks and time spent were kept.
+The rehearsal found an entry that could be hidden when an older duplicate row was marked removed; this is fixed.
+
+The app deployed before this upgrade still reads the old question rows. It does not show the new lists, and a solved
+mark that was merged onto another row no longer shows on the row it was made on. When deploying the upgraded app,
+run `python -m app.catalog.migrate --apply` once more to pick up anything the old app has written since.
+
 ## What moves
 1. **Layout** (once): one question document per company and period becomes one `problems` document per problem,
    with `associations` for company and period. `python -m app.catalog.migrate` (`--apply`, `--rollback`).
