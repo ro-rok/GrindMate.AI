@@ -18,5 +18,5 @@ Nothing has been pushed or deployed, and no production data has been touched.
 | Dataset sources, updates, command line tool, web marks and four reports | `test_dataset`, `scripts.rehearse_dataset`, browser pass |
 
 ## Open
-Owner actions, live model verification, deployment rehearsal, automated browser tests, accessibility audit,
-optional extension, legacy removal.
+Owner actions, wider model verification, deployment rehearsal, screen-reader audit, optional extension, legacy
+removal.

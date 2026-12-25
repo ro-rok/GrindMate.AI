@@ -19,6 +19,6 @@ See `../OPERATIONS.md`. A backend test run needs a local MongoDB.
 1. Settings and accounts that only the owner can change.
 2. A human reading of the live replies and a wider run; adjust prompts and `validate.py`.
 3. Rehearse the migration on a copy of production, then deploy.
-4. Automated browser tests for: sign in, hint levels, sync conflict, interview, admin import.
-5. Keyboard and screen-reader audit.
+4. Run `npm run e2e` in CI.
+5. Screen-reader and full keyboard audit.
 6. Remove legacy code once the new app has run for a while.

@@ -34,6 +34,14 @@ cd frontend && node --test
 ```
 `node --test` rebuilds `dist/`. Set `VITE_API_URL` first if you need another backend address in it.
 
+End-to-end journeys drive an installed Chrome against the real app on a throwaway database, with invented data
+and a stand-in model. Name the backend's Python if `python3` lacks its packages:
+```bash
+cd frontend && PYTHON=/path/to/venv/bin/python npm run e2e
+```
+It rebuilds `dist/` for its own API address, so build again before deploying by hand. To try the screens
+yourself on the same invented data: `cd fastapi_backend && python -m scripts.demo_server`.
+
 ## CI
 `.github/workflows/app-ci.yml`: backend tests against MongoDB 8, lint, dependency audit, web build and tests,
 database-export check and secret scan. It runs on pull requests and on pushes to `master` or `main`.

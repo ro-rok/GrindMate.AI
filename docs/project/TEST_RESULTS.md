@@ -38,6 +38,14 @@ Not exercised: saving a provider key, changing model, submitting the constraint 
 reviewing a flashcard, password recovery, account deletion and progress reset from the screen (all covered or
 partly covered by API tests), keyboard-only and screen-reader use, real phones, Safari and Firefox.
 
+## End-to-end journeys (2026-12-25)
+`npm run e2e`: 15 of 15 passed, twice in a row. Headless Chrome, invented data, stand-in model. Covers sign up,
+data date and new marks, drafts, the six help levels and a refused skip, tutor, sync conflict, finishing,
+flashcards and mistakes, practice forms, timed interview, settings and own key, 12 screens at 375 px with every
+control named, keyboard focus and a dialog, admin import and catalog, password reset, progress reset, account
+deletion. It closes most of the "not exercised" list above; a flashcard, password recovery and account deletion
+are now driven from the screen.
+
 ## Dataset update pass
 See `../DATASET_VALIDATION_RESULTS.md`.
 

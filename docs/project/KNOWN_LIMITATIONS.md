@@ -20,7 +20,8 @@
 - Rotation of the refresh token across several open tabs was not tested in a real browser.
 
 ## Not built
-- Automated end-to-end browser tests.
+- Browser tests in CI, and any run in Safari, Firefox or on a real phone.
+- A screen-reader and full keyboard audit.
 - The optional Chromium side panel.
 - Removal of the legacy Rails application and `leetcode-tracker-frontend`.
 - Email-based password reset (recovery uses security questions, which is weaker).

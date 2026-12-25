@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "test": "node --test",
+    "e2e": "node e2e/run.mjs",
     "build": "node build.mjs",
     "dev": "VITE_API_URL=${VITE_API_URL:-http://localhost:8000} node build.mjs && node serve.mjs"
   }

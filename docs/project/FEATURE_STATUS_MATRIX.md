@@ -26,8 +26,8 @@ production or against a live model.
 | Evaluation benchmark and comparison tab | Partial | Small live Groq run; no human review |
 | Hint reports, preparation report | Done | |
 | Web screens, desktop and phone | Done | 17 screens checked at 375 px for overflow |
-| Accessibility | Partial | Labels, focus and reduced-motion styles; no screen-reader or keyboard-only audit |
-| Automated end-to-end browser tests | **Not built** | Browser checks were manual |
+| Accessibility | Partial | Automated: control names, visible focus, one dialog, 375 px. No screen-reader or full keyboard audit |
+| Automated end-to-end browser tests | Done, local | 15 journeys in headless Chrome; not in CI, no Safari or Firefox |
 | Browser extension (optional) | **Not built** | Left until the core is proven |
 | Removing the old Rails and React code | **Not done** | Not verified safe |
 | Deployment | **Not done** | Not authorised |
