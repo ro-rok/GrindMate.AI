@@ -189,3 +189,16 @@ def test_migration_keeps_progress_and_can_be_undone(person, raw, run):
     run(lambda: migrate.rollback(get_database()))
     assert everything() == before
     assert raw.problems.count_documents({}) == raw.associations.count_documents({}) == 0
+
+
+def test_migration_keeps_an_entry_current_if_any_of_its_old_rows_is(raw, run):
+    company = raw.companies.insert_one({"name": "Initech", "slug": "initech"}).inserted_id
+    gone = {"metadata": {"removed_on": "2026-01-01"}}
+    old_row(raw, company, "Alpha", "30_days", **gone)
+    old_row(raw, company, "Alpha", "30_days")
+    old_row(raw, company, "Beta", "30_days", **gone)
+    old_row(raw, company, "Beta", "30_days", **gone)
+
+    run(lambda: migrate.apply(get_database()))
+    active = {raw.problems.find_one({"_id": a["problem_id"]})["slug"]: a["active"] for a in raw.associations.find({})}
+    assert active == {"alpha": True, "beta": False}

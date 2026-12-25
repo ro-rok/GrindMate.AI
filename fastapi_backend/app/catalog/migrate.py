@@ -18,7 +18,7 @@ from ..core.clock import aware, utcnow
 from ..models.question import topics_to_text
 from ..services.pattern_service import get_pattern_service
 from .identity import as_percent, problem_slug
-from .imports import catalog_lock
+from .imports import batches, catalog_lock
 
 RUN = "canonical-v1"
 # Collections that point at a question, and the fields that make a row unique per learner.
@@ -103,6 +103,10 @@ async def apply(db) -> dict:
         report, plans = await build_report(db)
         now, patterns = utcnow(), get_pattern_service()
         alias, problem_ids = {}, {}
+        # Read once and write in batches: a request per row takes most of an hour against a hosted database.
+        have = {p["slug"] async for p in db["problems"].find({}, {"slug": 1})}
+        current = {(a["company_id"], a["problem_id"], a["timeframe"]): a async for a in db["associations"].find({})}
+        new_problems, new_links, raised = [], {}, {}
         for slug, plan in plans.items():
             rows, pid = plan["rows"], plan["canonical_id"]
             lead = rows[0]
@@ -111,8 +115,7 @@ async def apply(db) -> dict:
                 topics += [t.strip() for t in (topics_to_text(r.get("topics")) or "").split(",") if t.strip()]
             topics = ", ".join(dict.fromkeys(topics))
             legacy = [r["_id"] for r in rows]
-            existing = await db["problems"].find_one({"slug": slug})
-            if existing:
+            if slug in have:
                 await db["problems"].update_one({"_id": pid}, {"$addToSet": {"legacy_question_ids": {"$each": legacy}}})
             else:
                 doc = {"_id": pid, "slug": slug, "title": lead.get("title", slug), "difficulty": str(lead.get("difficulty", "MEDIUM")).upper(),
@@ -125,22 +128,34 @@ async def apply(db) -> dict:
                     value = next((r[field] for r in rows if r.get(field)), None)
                     if value:
                         doc[field] = value
-                await db["problems"].insert_one(doc)
+                new_problems.append(doc)
             for row in rows:
                 alias[row["_id"]], problem_ids[slug] = pid, pid
                 if not row.get("company_id"):
                     continue
                 key = {"company_id": row["company_id"], "problem_id": pid, "timeframe": row.get("timeframe") or "all_time"}
                 frequency = float(row.get("frequency") or 0)
-                current = await db["associations"].find_one(key)
-                if current:
-                    if frequency > (current.get("frequency") or 0) and current.get("migration") == RUN:
-                        await db["associations"].update_one({"_id": current["_id"]}, {"$set": {"frequency": frequency}})
+                at = (key["company_id"], pid, key["timeframe"])
+                link = current.get(at) or new_links.get(at)
+                if link:
+                    # Current if any of its old rows is, whichever one came first.
+                    if at not in current and not removed(row):
+                        link["active"] = True
+                    if frequency > (link.get("frequency") or 0) and link.get("migration") == RUN:
+                        link["frequency"] = frequency
+                        if at in current:
+                            raised[link["_id"]] = frequency
                     continue
-                await db["associations"].insert_one({**key, "frequency": frequency, "acceptance_rate": as_percent(row.get("acceptance_rate")),
-                                                     "active": not removed(row), "legacy_question_id": row["_id"],
-                                                     "created_at": row.get("created_at") or now, "updated_at": row.get("updated_at") or now,
-                                                     "migration": RUN})
+                new_links[at] = {**key, "frequency": frequency, "acceptance_rate": as_percent(row.get("acceptance_rate")),
+                                 "active": not removed(row), "legacy_question_id": row["_id"],
+                                 "created_at": row.get("created_at") or now, "updated_at": row.get("updated_at") or now,
+                                 "migration": RUN}
+
+        for name, docs in (("problems", new_problems), ("associations", list(new_links.values()))):
+            for chunk in batches(docs):
+                await db[name].insert_many(chunk)
+        for link_id, frequency in raised.items():
+            await db["associations"].update_one({"_id": link_id}, {"$set": {"frequency": frequency}})
 
         report["progress"] = await repoint(db, alias)
         if not await db["dataset_snapshots"].find_one({"checksum": RUN}):
