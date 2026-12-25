@@ -6,6 +6,7 @@
 | Backend tests, including 16 for the dataset paths | 134 passed |
 | `ruff --select F` on app, tests, scripts | Clean |
 | Web app tests (`node --test`) | 12 passed |
+| End-to-end journeys (`npm run e2e`), including the company page and admin catalog | 15 of 15, twice |
 | Migration and import rehearsal, 36,000 rows | 15 of 15 checks ([file](evaluation/2026-12-25-dataset-rehearsal.json)) |
 | Real public lists, parsed in memory only | 0 rejected rows, 0 duplicates, in every set compared |
 
@@ -31,4 +32,4 @@ imports; the largest company list (159 rows) read in 5 ms.
 - Anything against production data or a copy of it.
 - A real download from a source: none is approved, so none was made.
 - Timings on a hosted database.
-- Screen reader and full keyboard pass over the new controls; browser tests are not automated.
+- Screen reader and full keyboard pass over the new controls.
