@@ -15,8 +15,8 @@ The test set has since been reorganised, so the counts are not comparable one to
 ## Now
 | Run | Result |
 |---|---|
-| `python -m pytest -q` | 118 passed, 1 warning |
-| `node --test` (frontend) | 11 passed |
+| `python -m pytest -q` | 134 passed, 1 warning |
+| `node --test` (frontend) | 12 passed |
 | `ruff check --select F app tests scripts set_admin.py` | passed |
 | `pip-audit -r requirements.txt` | no known vulnerabilities |
 | `gitleaks` on each staged commit | no leaks |
@@ -38,5 +38,8 @@ Not exercised: saving a provider key, changing model, submitting the constraint 
 reviewing a flashcard, password recovery, account deletion and progress reset from the screen (all covered or
 partly covered by API tests), keyboard-only and screen-reader use, real phones, Safari and Firefox.
 
+## Dataset update pass
+See `../DATASET_VALIDATION_RESULTS.md`.
+
 ## Not run
-Live OpenAI or Anthropic calls, or a saved provider key. GitHub Actions. Load or performance tests. Anything against production.
+Live OpenAI or Anthropic calls, or a saved provider key. GitHub Actions. Load tests (the dataset paths were only timed locally, see `../DATASET_VALIDATION_RESULTS.md`). Anything against production.

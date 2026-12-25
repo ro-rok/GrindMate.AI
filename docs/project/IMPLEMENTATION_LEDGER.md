@@ -15,6 +15,7 @@ Nothing has been pushed or deployed, and no production data has been touched.
 | Interview, replay, reports, feedback, evaluation | `test_interview_and_quality` |
 | Web screens, sync, admin tabs, content security policy | `node --test`, browser pass |
 | Documentation and delivery package | this folder |
+| Dataset sources, updates, command line tool, web marks and four reports | `test_dataset`, `scripts.rehearse_dataset`, browser pass |
 
 ## Open
 Owner actions, live model verification, deployment rehearsal, automated browser tests, accessibility audit,

@@ -8,6 +8,8 @@ production or against a live model.
 |---|---|---|
 | Security hardening | Done in code |  |
 | Canonical catalog, solved-everywhere | Done | Migration run on synthetic data only |
+| Dataset updates: approved sources, preview, history, compare, rollback | Done | No source is approved; real fetch not run |
+| Data date, source, new and overlap marks in the app | Done | Seen in a browser with invented data |
 | Admin ingestion: preview, approve, history, rollback | Done | |
 | Real company data | **Blocked** | No licence on either source |
 | Six help levels, one tutor pipeline | Done | Level check is pattern based |

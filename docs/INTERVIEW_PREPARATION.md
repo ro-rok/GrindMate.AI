@@ -28,6 +28,7 @@ Draw the diagrams in `ARCHITECTURE.md`. Be ready for:
 | How can a retry not count twice? | Client key with a partial unique index. | `learning/progress.py`, `init_db.py` |
 | How do two tabs not overwrite? | Optimistic versioning; 409 returns the server copy. | `learning/workspace.py`, `sync.js` |
 | Import half fails? | Changes are journalled; one import at a time behind a lock; latest can be undone. | `catalog/imports.py` |
+| New data without losing progress? | Problems have a stable id; imports change only company links, retire instead of delete, and lock admin corrections. A rehearsal compares every learner record. | `catalog/imports.py`, `scripts/rehearse_dataset.py` |
 | Refresh token stolen? | Rotation; reuse revokes the family. | `services/auth_service.py` |
 | Prompt injection? | Learner text in random tags, server-side cap, output check. It reduces risk, it does not remove it. | `tutor/` |
 | What breaks at 100x? | In-memory address limit, per-process; shared free quota; company comparison done in the app. | |

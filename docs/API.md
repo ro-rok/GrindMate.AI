@@ -89,7 +89,9 @@ Sessions are cookies; changes need the `X-CSRF-Token` header and an allowed `Ori
 | Method | Path |
 |---|---|
 | GET | `/api/admin/catalog/status` |
-| GET | `/api/admin/catalog/check-update` |
+| GET | `/api/admin/catalog/sources` |
+| POST | `/api/admin/catalog/sources/{source_id}/check` |
+| GET | `/api/admin/catalog/imports/{older}/compare/{newer}` |
 | GET, POST | `/api/admin/catalog/imports` |
 | POST | `/api/admin/catalog/fetch-source` |
 | GET | `/api/admin/catalog/imports/{import_id}` |

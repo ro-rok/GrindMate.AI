@@ -19,7 +19,7 @@ flowchart LR
 | `routers/` | HTTP only: read input, call a module, shape the answer |
 | `core/` | Clock and time zones, errors, hashing, tokens, client address |
 | `middleware/` | CSRF, per-address limit, security headers, body size |
-| `catalog/` | Canonical problems, parsing, staged import, rollback, migration |
+| `catalog/` | Canonical problems, approved sources, parsing, staged import, compare, rollback, migration |
 | `tutor/` | The one path every tutor reply takes: policy, prompts, validation |
 | `llm/` | Model registry, provider adapters, keys, quotas, structured output |
 | `learning/` | Workspaces, attempts, review schedule, planning, map, practice, memory, interview, reports |

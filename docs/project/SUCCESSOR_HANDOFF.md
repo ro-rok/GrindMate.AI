@@ -13,6 +13,7 @@ See `../OPERATIONS.md`. A backend test run needs a local MongoDB.
 - A new collection with `user_id` goes into `app/services/account.py` and gets an index in `app/init_db.py`.
 - Catalog changes go through `catalog/imports.py` so they can be rolled back.
 - No company data, dumps or keys in Git.
+- No source in `DATASET_SOURCES` gets a permission note unless someone actually gave it.
 
 ## Next, in order
 1. Settings and accounts that only the owner can change.

@@ -1,0 +1,51 @@
+{
+  "migration": {
+    "question_rows": 36000,
+    "canonical_problems": 3000,
+    "duplicate_rows_merged": 33000
+  },
+  "import": {
+    "rows": 32550,
+    "counts": {
+      "new_companies": 0,
+      "new_problems": 150,
+      "changed_problems": 0,
+      "added": 150,
+      "modified": 32055,
+      "removed": 3600,
+      "unchanged": 345,
+      "renamed": 0,
+      "conflicts": 0,
+      "duplicates": 0,
+      "errors": 0
+    },
+    "warnings": []
+  },
+  "checks": {
+    "dry run writes nothing": true,
+    "one problem per slug": true,
+    "solved, hints and chats survive the migration": true,
+    "old question documents untouched": true,
+    "administrator's difficulty carried over": true,
+    "staging and preview change nothing live": true,
+    "import leaves every learner and admin record unchanged": true,
+    "no problem is deleted or re-keyed": true,
+    "administrator's frequency kept": true,
+    "admin difficulty kept after import": true,
+    "retired entries are marked, not deleted": true,
+    "the same data a second time changes nothing": true,
+    "import rollback restores the catalog exactly": true,
+    "import rollback leaves learner records unchanged": true,
+    "migration rollback restores the original records exactly": true
+  },
+  "seconds": {
+    "migration report": 0.24,
+    "migration apply": 10.95,
+    "stage": 0.12,
+    "preview": 0.68,
+    "activate": 1.95,
+    "import rollback": 1.18,
+    "migration rollback": 0.27
+  },
+  "data_mb": 19
+}

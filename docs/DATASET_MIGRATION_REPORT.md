@@ -1,0 +1,76 @@
+# Dataset migration report
+
+**Status: built and rehearsed on invented data. Not run on production or on a copy of it.**
+
+## What moves
+1. **Layout** (once): one question document per company and period becomes one `problems` document per problem,
+   with `associations` for company and period. `python -m app.catalog.migrate` (`--apply`, `--rollback`).
+2. **Data** (each refresh): an import is staged, previewed, then approved. `python -m scripts.catalog`, or Admin,
+   Catalog.
+
+## What is preserved
+| Record | How |
+|---|---|
+| Accounts | Not touched by either step |
+| Solved marks, hint unlocks | Re-pointed to the one problem; rows for the same problem are merged; originals archived |
+| Tutor and chat history | Re-pointed; originals archived |
+| Notes, drafts, snapshots, attempts | Keyed by problem id, which an import never changes |
+| Question references | A problem keeps one of its old ids; other old ids still resolve |
+| Administrator corrections | Corrected fields are locked against imports |
+| Historical associations | Retired entries are marked inactive, never deleted |
+
+A problem is identified by its address (slug), earlier addresses, or LeetCode number.
+
+## Rehearsal (2026-12-25)
+`python -m scripts.rehearse_dataset` on local MongoDB 8.0:
+[result file](evaluation/2026-12-25-dataset-rehearsal.json). 36,000 old-style rows, 424 companies and 50 learners
+became 3,000 problems. A newer dataset of 32,550 entries then added 150, changed 32,055 and retired 3,600.
+
+All 15 checks passed, among them: learner records unchanged by import and by rollback; solved marks, hints and
+chats identical per learner and problem after the migration; no problem deleted or re-keyed; administrator
+corrections kept; both rollbacks restored the records exactly.
+
+| Step | Seconds |
+|---|---|
+| Layout migration | 11.0 |
+| Stage / preview / apply | 0.1 / 0.7 / 2.0 |
+| Roll back import / migration | 1.2 / 0.3 |
+
+These are local timings. A shared free-tier cluster over a network will be slower and was not measured.
+
+## Running it
+On a **copy** of production first. The commands write to whatever `MONGODB_URI` names; `scripts.catalog` refuses
+to write when `APP_ENV=production` unless given `--production`.
+
+```bash
+cd fastapi_backend && python -m app.catalog.migrate
+```
+
+```bash
+cd fastapi_backend && python -m app.catalog.migrate --apply
+```
+
+```bash
+cd fastapi_backend && python -m scripts.catalog import /path/to/lists --licence "what allows this use" --date 2026-12-20 --complete
+```
+
+That last command only stages and prints the preview. Run it again with `--apply` to make it live, and add
+`--confirm` if it warned. To undo:
+
+```bash
+cd fastapi_backend && python -m scripts.catalog history
+```
+
+```bash
+cd fastapi_backend && python -m scripts.catalog rollback IMPORT_ID
+```
+
+Then `python -m app.catalog.migrate --rollback` undoes the layout change, once no later import is live.
+
+## Limits
+- A `--complete` import retires **every** entry it does not contain, including migrated ones that an
+  administrator pasted before the upgrade. The preview counts them and more than 20% needs confirmation. Use
+  `--partial` to remove nothing.
+- Undo is kept for the last 3 imports, staged rows for the last 6.
+- Learner work recorded after the layout migration under new ids is not moved back by its rollback.
+- Back up and test the restore before any of this.
