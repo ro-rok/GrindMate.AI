@@ -46,4 +46,4 @@ write('moved/index.html', `<!doctype html>
 })();</script></head>
 <body><p><a href="/app/">This page has moved. Open the app.</a></p></body></html>
 `);
-console.log(`Built dist/ for ${api}`);
+console.log(`Built ${path.basename(out)}/ for ${api}`);

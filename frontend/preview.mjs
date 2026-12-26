@@ -31,5 +31,7 @@ fs.writeFileSync(path.join(out, 'preview', 'index.html'), doc({ key: KEY, title:
 const add = (dir) => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) { const f = path.join(dir, e.name); if (e.isDirectory()) add(f); else if (e.name.endsWith('.html')) fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('<script src="/config.js"></script>', '<script src="/config.js"></script>\n<script src="/preview/mock.js"></script>\n<link rel="stylesheet" href="/preview/preview.css">')); } };
 add(out);
 
+const port = process.argv[2] || process.env.PORT || '4600'; // not 5173, which the real app's local server uses
+process.argv[2] = port;
 await import('./serve.mjs');
-console.log(`Every page: /preview/`);
+console.log(`Every page: http://localhost:${port}/preview/`);
