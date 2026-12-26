@@ -62,7 +62,7 @@ const companies = page({ title: 'Questions', nav: 'companies',
       mount(root) {
         let q = '', n = 60, alive = true; const has = new Map(); const box = $('#cs', root);
         const draw = (say) => { const f = l.filter((c) => (q || g === 'all' || groupOf(c.name) === g) && (!q || c.name.toLowerCase().includes(q))); $$('[data-g]', root).forEach((b) => b.setAttribute('aria-pressed', String(!q && b.dataset.g === g)));
-          $('[data-rows]', root).innerHTML = f.length ? f.slice(0, n).map((c) => { const v = solved.get(c.id), h = has.get(c.id); return `<li><a href="#/companies/${E(c.slug || c.id)}"><b>${esc(c.name)}</b><span class="r" data-has="${esc(c.id)}">${h === false ? 'No questions yet' : ''}</span><span class="d">${v ? `${num(v.questions_solved)} of ${num(v.total_questions)} solved` : 'Open the list'}</span></a></li>`; }).join('') : `<li class="stx" style="grid-column:1/-1"><h3 style="font-size:1.5rem">No companies here</h3><p>${q ? 'Nothing matches that name.' : 'This server has no companies in this group.'}</p></li>`;
+          $('[data-rows]', root).innerHTML = f.length ? f.slice(0, n).map((c) => { const v = solved.get(c.id), h = has.get(c.id); return `<li><a href="#/companies/${E(c.slug || c.id)}"><span class="m" aria-hidden="true">${esc(mark(c.name))}</span><b>${esc(c.name)}</b><span class="r" data-has="${esc(c.id)}">${h === false ? 'No questions yet' : ''}</span><span class="d">${v ? `${num(v.questions_solved)} of ${num(v.total_questions)} solved<progress value="${num(v.questions_solved)}" max="${num(v.total_questions) || 1}" aria-hidden="true"></progress>` : 'Open the list'}</span></a></li>`; }).join('') : `<li class="stx" style="grid-column:1/-1"><h3 style="font-size:1.5rem">No companies here</h3><p>${q ? 'Nothing matches that name.' : 'This server has no companies in this group.'}</p></li>`;
           const t = pl(f.length, 'compan').replace(/compans?$/, f.length === 1 ? 'company' : 'companies'); $('[data-n]', root).textContent = t; $('[data-more]', root).hidden = f.length <= n; if (say) announce(t); return f; };
         box.addEventListener('input', () => { q = box.value.trim().toLowerCase(); n = 60; draw(true); }); $$('[data-g]', root).forEach((b) => b.addEventListener('click', () => { g = b.dataset.g; w.store.set('companyGroup', g); box.value = q = ''; n = 60; draw(true); })); $('[data-more]', root).addEventListener('click', () => { n += 60; draw(); }); $('[data-smart]', root).addEventListener('click', smart(ctx.go));
         const first = draw().slice(0, 20);
@@ -72,6 +72,7 @@ const companies = page({ title: 'Questions', nav: 'companies',
       } };
   } });
 
+const mark = (name) => name.split(/\s+/).filter(Boolean).slice(0, 2).map((x) => [...x][0].toUpperCase()).join(''); // the tile on a company card
 const topicsOf = (q) => String(q.topics || '').split(',').map((x) => x.trim()).filter(Boolean);
 const filters = () => ({ ...BLANK, ...Object.fromEntries(Object.entries(work().store.get('filters') || {}).filter(([k]) => k in BLANK)), ...(TIMES.some(([k]) => k === work().store.get('filters')?.timeframe) ? {} : { timeframe: BLANK.timeframe }) });
 const rowsFor = (id, t) => keep(`list:${id}:${t}:${api.user()?.id || ''}`, 60e3, () => api.questions.all(id, { timeframe: t }));

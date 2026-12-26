@@ -41,7 +41,17 @@
     add('Longest Calm Window', 5, { outcome: 'stuck', state: 'stuck', hints: 4 });
     localStorage.setItem(key, JSON.stringify(all));
   };
+  /** Enough companies to see a long list. The extra names are made up and open one of the recorded companies. */
+  const extra = new Map();
+  const crowd = (a) => {
+    const base = a['GET /companies'];
+    ['Amber', 'Birch', 'Cobalt', 'Dune', 'Ember', 'Fjord', 'Glacier', 'Harbor', 'Iris', 'Juniper', 'Lumen', 'Meridian', 'Nimbus', 'Orchard', 'Pine', 'Quartz', 'Ridge', 'Saffron', 'Tundra', 'Willow']
+      .flatMap((x) => ['Analytics', 'Cloud', 'Robotics', 'Studio', 'Works'].map((y) => `${x} ${y}`))
+      .forEach((name, i) => extra.set(name.toLowerCase().replace(' ', '-'), { name, like: base[i % base.length] }));
+    a['GET /companies'] = [...base, ...[...extra].map(([slug, x]) => ({ ...x.like, id: slug, slug, name: x.name }))];
+  };
   const ready = loaded.then((a) => {
+    crowd(a);
     a['GET /users/current.json'] = { ...a['GET /users/current.json'], id: UID, role: 'admin' };
     drafts(a); return a;
   });
@@ -110,6 +120,11 @@
   function answer(a, method, url, body) {
     const u = new URL(url.slice(API.length), 'http://x'); u.searchParams.delete('user_id'); u.searchParams.delete('_t'); u.searchParams.sort();
     const path = u.pathname, q = u.search;
+    const [, slug] = /^\/companies\/([^/]+)/.exec(path) || [], x = extra.get(slug);
+    if (x && method === 'GET') { // answer with the company it stands for, under its own name
+      const r = answer(a, method, url.replace(`/companies/${slug}`, `/companies/${x.like.slug}`), body);
+      return r.body === undefined ? r : { ...r, body: JSON.parse(JSON.stringify(r.body).replaceAll(x.like.name, x.name).replaceAll(`"${x.like.slug}"`, `"${slug}"`).replaceAll(`"${x.like.id}"`, `"${slug}"`)) };
+    }
     if (method !== 'GET') return write(a, method, path, body || {});
     if (path === '/ping' || path === '/health') return ok({ status: 'ok' });
     if (path === '/users/current.json' && localStorage.getItem('gm-out') === '1') return { status: 401, body: {} };
