@@ -1,6 +1,6 @@
 // Local server for dist/, with the same rewrites as vercel.json.   node serve.mjs [port]
 import http from 'node:http'; import fs from 'node:fs'; import path from 'node:path'; import { fileURLToPath } from 'node:url';
-const here = path.dirname(fileURLToPath(import.meta.url)), root = path.join(here, 'dist'), port = Number(process.argv[2] || process.env.PORT || 5173);
+const here = path.dirname(fileURLToPath(import.meta.url)), root = path.join(here, process.env.GM_OUT || 'dist'), port = Number(process.argv[2] || process.env.PORT || 5173);
 const conf = JSON.parse(fs.readFileSync(path.join(here, 'vercel.json'), 'utf8'));
 const pattern = (s) => new RegExp(`^${s.replace(/\/:\w+\*/g, '(?:/.*)?').replace(/:\w+/g, '[^/]+')}/?$`);
 const rewrites = conf.rewrites.map((r) => [pattern(r.source), r.destination]), redirects = conf.redirects.map((r) => [pattern(r.source), r.destination]);

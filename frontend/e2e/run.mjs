@@ -83,10 +83,12 @@ journey('flashcard and mistake notebook', async (p) => {
   await p.fill('[data-f=card] [name=back]', 'When positions must survive.');
   await p.click('[data-f=card] [type=submit]');
   await p.see('Card added');
-  await p.route('#/revise?at=mistakes');
+  // switching tabs, then saving, stays on the tab in front of you
+  await p.click('[data-tab=mistakes]');
   await p.fill('[data-f=mistake] [name=title]', 'Forgot the empty input');
   await p.click('[data-f=mistake] [type=submit]');
   await p.see('Forgot the empty input');
+  ok(await p.run(() => document.querySelector('[data-tab=mistakes]').getAttribute('aria-selected') === 'true'), 'saving jumped to another tab');
 
   // search the notebook, then correct what was written
   await p.fill('[data-f=mistake] [name=title]', 'Off by one in the window');

@@ -5,7 +5,7 @@ import { doc, KEY, markSVG, themeIcon } from './pages/layout.mjs';
 import { home } from './pages/home.mjs';
 import { pages } from './pages/pages.mjs';
 
-const here = path.dirname(fileURLToPath(import.meta.url)), out = path.join(here, 'dist');
+const here = path.dirname(fileURLToPath(import.meta.url)), out = path.join(here, process.env.GM_OUT || 'dist');
 const api = String(process.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
 if (!/^https?:\/\/[^\s/]+/.test(api)) { console.error('Set VITE_API_URL to the address of the backend, for example https://api.example.com or http://localhost:8000.'); process.exit(1); }
 

@@ -12,6 +12,16 @@ Start the backend on port 8000, then:
 To use another backend: `VITE_API_URL=http://localhost:9000 npm run dev`. The backend must list the
 site's address in `FRONTEND_ORIGINS`. Run the command again after changing a file.
 
+## Look at it with no backend
+
+    npm run preview    # http://localhost:4600, every page listed at /preview/
+
+The whole site and app, filled with invented sample data. `preview/mock.js` answers the app's requests in the browser,
+so nothing is sent and changes are forgotten on reload. It builds into `dist-preview/`; the real build never includes
+it. When an answer from the server changes shape, record the sample data again (needs MongoDB on this machine):
+
+    cd ../fastapi_backend && python -m scripts.preview_data --uri mongodb://127.0.0.1:27017
+
 ## Put it online (Vercel)
 
 1. Deploy the backend first. This site calls `/timer/reset`, which older backends don't have.
